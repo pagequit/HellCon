@@ -13,7 +13,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const state: Record<string, unknown> = {};
 const profiles: string[] = [];
 const children: ChildProcess[] = [];
-const provider = process.argv.includes('--default-network') ? 'google' : 'none';
+const provider = process.argv.includes('--default-network') ? 'pagequit' : 'none';
 const reversed = process.argv.includes('--reverse');
 const driver = `(${installBrowserContext.toString()})(); (${crossBrowserDriver.toString()})(${JSON.stringify(provider)});`;
 let finish: () => void = () => {};

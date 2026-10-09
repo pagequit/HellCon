@@ -10,7 +10,7 @@ export interface IceOptions {
 }
 
 export interface NetworkSettings {
-  stunChoice: 'google' | 'cloudflare' | 'none' | 'custom';
+  stunChoice: 'pagequit' | 'google' | 'cloudflare' | 'none' | 'custom';
   customStun: string;
   allowTurn: boolean;
   managedTurn: boolean;
@@ -31,6 +31,7 @@ export const CHUNK_SIZE = 16 * 1024;
 export const MAX_BUFFERED = 1024 * 1024;
 export const MAX_SIGNAL_LENGTH = 64 * 1024;
 export const STUN_PROVIDERS = [
+  { id: 'pagequit', label: 'PageQuit', url: 'stun:stun.pagequit.net:3478' },
   { id: 'google', label: 'Google', url: 'stun:stun.l.google.com:19302' },
   { id: 'cloudflare', label: 'Cloudflare', url: 'stun:stun.cloudflare.com:3478' },
   { id: 'none', label: 'None (direct connections only)', url: null },

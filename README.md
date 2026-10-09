@@ -10,9 +10,9 @@ explicit opt-in by both people; no relay is configured automatically.
 
 ## How it works
 
-1. The sender picks one file and configures STUN (Google by default, Cloudflare,
-   a custom provider, or None). They create a code and send it privately to the
-   intended receiver through an authenticated channel.
+1. The sender picks one file and configures STUN (PageQuit by default, Google,
+   Cloudflare, a custom provider, or None). They create a code and send it
+   privately to the intended receiver through an authenticated channel.
 2. The receiver pastes the code, creates an answer, and sends it back. The sender
    pastes the answer. Gathering waits for completion, up to 30 seconds; a timeout
    fails rather than quietly exporting incomplete connection information.
@@ -249,7 +249,7 @@ The browser check requires Chromium at `/usr/bin/chromium` (override with
 The cross-browser check uses Brave and Firefox at `/usr/bin/brave` and
 `/usr/bin/firefox` (override with `BRAVE_PATH` and `FIREFOX_PATH`). It checks
 that the received file remains downloadable after the sender disconnects.
-Pass `--reverse` to test Firefox → Brave, or `--default-network` to use Google
+Pass `--reverse` to test Firefox → Brave, or `--default-network` to use PageQuit
 STUN instead of the local test's default None. These checks use temporary
 browser profiles and do not modify your normal browser settings.
 

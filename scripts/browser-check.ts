@@ -10,7 +10,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const axeSource = await readFile(join(root, 'node_modules/axe-core/axe.min.js'), 'utf8');
-const provider = process.argv.includes('--default-network') ? 'google' : 'none';
+const provider = process.argv.includes('--default-network') ? 'pagequit' : 'none';
 const turn = process.argv.includes('--turn');
 const transport = process.argv.includes('--tcp') ? 'tcp' : 'udp';
 const vite = turn ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
@@ -161,8 +161,12 @@ async function connect(sender: string, receiver: string, size: number) {
 try {
   const sender = await page(), receiver = await page();
   if (!turn) {
+    assert.equal(await evaluate(sender, () => document.querySelector<HTMLSelectElement>('#stun-provider')?.value), 'pagequit');
+  }
+  if (!turn) {
     const localUrl = pathToFileURL(join(root, 'dist/hellcon-local.html')).href;
     const localReceiver = await page(localUrl);
+    assert.equal(await evaluate(localReceiver, () => document.querySelector<HTMLSelectElement>('#stun-provider')?.value), 'pagequit');
     assert.equal(await evaluate(localReceiver, () => document.querySelector('h1')?.textContent), 'HellCon');
     await click(localReceiver, 'Receive');
     assert.equal(await evaluate(localReceiver, () => !!document.querySelector('#offer-input')), true);

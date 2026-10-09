@@ -33,7 +33,7 @@ const choosing = ref(false);
 const dragover = ref(false);
 const iceEndpoint = location.protocol === 'file:' ? '' : import.meta.env.VITE_ICE_ENDPOINT || '';
 const defaultStun = location.protocol === 'file:' ? '' : import.meta.env.VITE_STUN_URL || '';
-const settings = ref<NetworkSettingsModel>({ stunChoice: defaultStun ? 'custom' : 'google', customStun: defaultStun, allowTurn: false, managedTurn: !!iceEndpoint, turnUrl: '', username: '', credential: '' });
+const settings = ref<NetworkSettingsModel>({ stunChoice: defaultStun ? 'custom' : 'pagequit', customStun: defaultStun, allowTurn: false, managedTurn: !!iceEndpoint, turnUrl: '', username: '', credential: '' });
 const managedCredentials = ref<IceOptions | null>(null);
 const canSaveToDisk = typeof window.showSaveFilePicker === 'function';
 let active: Session | null = null;
