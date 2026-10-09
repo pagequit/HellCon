@@ -1,19 +1,22 @@
 {
   "name": "hellcon",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.0.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test",
+    "test:browser": "node scripts/browser-check.mjs",
+    "test:cross-browser": "node scripts/cross-browser-check.mjs"
   },
   "dependencies": {
-    "vue": "^3.5.0"
+    "vue": "^3.5.43"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.0.0",
-    "vite": "^7.0.0"
+    "@vitejs/plugin-vue": "^6.0.9",
+    "vite": "^7.3.7"
   }
 }

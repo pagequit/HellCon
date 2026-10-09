@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Transfer, MEMORY_LIMIT, FILE_LIMIT, validateMetadata } from '../src/lib/transfer.js';
+import { CHUNK_SIZE, MAX_BUFFERED } from '../src/lib/webrtc.js';
+
+class Channel extends EventTarget {
+  readyState = 'open';
+  bufferedAmount = 0;
+  frames = [];
+  send(data) {
+    if (this.readyState !== 'open') throw new Error('closed');
+    this.frames.push(data);
+    queueMicrotask(() => this.peer?.onmessage?.({ data }));
+  }
+  close() { this.readyState = 'closed'; this.dispatchEvent(new Event('close')); }
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function until(check) {
+  for (let i = 0; i < 500; i++) { if (check()) return; await tick(); }
+  assert.fail('Condition did not become true');
+}
+const message = (transfer, type, data = {}) => transfer.enqueue(JSON.stringify({ v: 2, type, ...data }));
+const meta = (size = 1) => ({ name: 'example.txt', size, mime: 'text/plain' });
+function receiver(t, options = {}) {
+  const dc = new Channel();
+  const errors = [];
+  const r = new Transfer(dc, { onError: err => errors.push(err.message), ...options });
+  t.after(() => r.close());
+  return { r, dc, errors };
+}
+async function prepared(t, size = 1, options = {}) {
+  const result = receiver(t, options);
+  result.r.verify(); message(result.r, 'ready'); message(result.r, 'meta', meta(size));
+  await result.r.queue;
+  assert.equal(result.r.state, 'choose-storage');
+  return result;
+}
+function pair(t, size = CHUNK_SIZE * 80 + 3, receiverOptions = {}) {
+  const a = new Channel(), b = new Channel(); a.peer = b; b.peer = a;
+  const source = new Uint8Array(size); source.fill(123);
+  const file = new File([source], 'payload.bin');
+  const errors = [];
+  const sender = new Transfer(a, { file, onError: err => errors.push(err.message) });
+  const receiver = new Transfer(b, { onError: err => errors.push(err.message), ...receiverOptions });
+  t.after(() => { sender.close(); receiver.close(); });
+  return { sender, receiver, a, b, source, errors };
+}
+
+test('no filename or contents before both explicit verification confirmations', async t => {
+  const { sender, receiver, a } = pair(t);
+  await tick(); assert.equal(a.frames.length, 0);
+  sender.verify(); await tick();
+  assert.deepEqual(a.frames.map(JSON.parse).map(m => m.type), ['ready']);
+  receiver.verify(); await until(() => receiver.state === 'choose-storage');
+  assert.deepEqual(a.frames.map(JSON.parse).map(m => m.type), ['ready', 'meta']);
+  assert.equal(sender.sent, 0);
+});
+
+test('verified, accepted memory transfer preserves bytes and requires receipt ACK', async t => {
+  let result;
+  const { sender, receiver, source, errors } = pair(t, undefined, { onComplete: value => { result = value; } });
+  sender.verify(); receiver.verify();
+  await until(() => receiver.state === 'choose-storage'); receiver.accept();
+  await until(() => sender.state === 'done');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()), source);
+  assert.equal(sender.acked, source.length);
+  assert.equal(result.blob.type, 'application/octet-stream');
+});
+
+test('empty file still requires acceptance and completion ACK', async t => {
+  const { sender, receiver } = pair(t, 0);
+  sender.verify(); receiver.verify(); await until(() => receiver.state === 'choose-storage');
+  assert.equal(sender.state, 'waiting-accept');
+  receiver.accept(); await until(() => sender.state === 'done');
+});
+
+test('disk transfer waits for storage close before acknowledging completion', async t => {
+  let release, saved = 0;
+  const { sender, receiver, source } = pair(t);
+  sender.verify(); receiver.verify(); await until(() => receiver.state === 'choose-storage');
+  receiver.accept({ async write(bytes) { saved += bytes.byteLength; }, close() { return new Promise(resolve => { release = resolve; }); }, async abort() {} });
+  await until(() => receiver.state === 'saving');
+  assert.equal(sender.state, 'awaiting-receipt'); assert.equal(saved, source.length);
+  release(); await until(() => sender.state === 'done');
+});
+
+test('slow storage bounds the sender to its acknowledged window', async t => {
+  let release;
+  const { sender, receiver } = pair(t);
+  sender.verify(); receiver.verify(); await until(() => receiver.state === 'choose-storage');
+  receiver.accept({ write() { return new Promise(resolve => { release = resolve; }); }, async close() {}, async abort() { release?.(); } });
+  await until(() => sender.sent === MAX_BUFFERED);
+  await tick(); assert.equal(sender.acked, 0); assert.equal(sender.sent, MAX_BUFFERED);
+  receiver.close(); sender.close(); release?.();
+});
+
+for (const [name, input] of [
+  ['malformed JSON', '{broken'],
+  ['null JSON', 'null'],
+  ['binary data before verification', new ArrayBuffer(1)],
+  ['oversized binary message', new ArrayBuffer(CHUNK_SIZE + 1)],
+  ['oversized control message', ' '.repeat(2049)],
+  ['metadata before verification', JSON.stringify({ v: 2, type: 'meta', ...meta() })],
+  ['unsupported message object', {}],
+]) {
+  test(`rejects ${name}`, async t => {
+    const { r, errors } = receiver(t); r.enqueue(input); await r.queue;
+    assert.equal(r.closed, true); assert.equal(errors.length, 1);
+  });
+}
+
+test('rejects duplicate metadata without retaining bytes from another file', async t => {
+  const { r } = await prepared(t); r.accept(); r.enqueue(new ArrayBuffer(1));
+  message(r, 'meta', meta()); await r.queue;
+  assert.equal(r.closed, true); assert.equal(r.chunks.length, 0);
+});
+
+test('rejects excess bytes and premature end', async t => {
+  const first = await prepared(t); first.r.accept(); first.r.enqueue(new ArrayBuffer(2)); await first.r.queue;
+  assert.equal(first.r.closed, true);
+  const second = await prepared(t, 2); second.r.accept(); second.r.enqueue(new ArrayBuffer(1)); message(second.r, 'end'); await second.r.queue;
+  assert.equal(second.r.closed, true);
+});
+
+test('completed files cannot be extended by later frames', async t => {
+  let completes = 0;
+  const { r } = await prepared(t, 1, { onComplete: () => completes++ });
+  r.accept(); r.enqueue(new ArrayBuffer(1)); message(r, 'end'); await r.queue;
+  assert.equal(r.state, 'done'); r.enqueue(new ArrayBuffer(1)); await r.queue;
+  assert.equal(r.closed, true); assert.equal(completes, 1);
+});
+
+test('post-completion transport errors preserve the received file (Firefox shutdown)', async t => {
+  let result;
+  const { r, dc, errors } = await prepared(t, 1, { onComplete: value => { result = value; } });
+  r.accept(); r.enqueue(Uint8Array.of(123).buffer); message(r, 'end'); await r.queue;
+  assert.equal(r.state, 'done');
+  dc.onerror(new Event('error'));
+  assert.equal(r.state, 'done'); assert.equal(r.closed, true);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(new Uint8Array(await result.blob.arrayBuffer()), Uint8Array.of(123));
+});
+
+test('transport errors before receipt completion remain fatal', async t => {
+  const { r, dc, errors } = await prepared(t, 1);
+  r.accept(); r.enqueue(new ArrayBuffer(1)); await r.queue;
+  dc.onerror(new Event('error'));
+  assert.equal(r.state, 'closed'); assert.equal(r.chunks.length, 0);
+  assert.deepEqual(errors, ['Data channel failed.']);
+});
+
+test('memory limit requires an explicit disk destination for larger files', async t => {
+  const { r } = await prepared(t, MEMORY_LIMIT + 1);
+  assert.throws(() => r.accept(), /direct-to-disk/);
+  assert.equal(r.state, 'choose-storage');
+});
+
+test('metadata rejects invalid sizes, misleading names and invalid types', () => {
+  for (const size of [-1, 0.5, '10', NaN, Infinity, FILE_LIMIT + 1]) assert.throws(() => validateMetadata(meta(size)));
+  for (const name of ['', '../secret', 'a\\b', 'bad\u202efile.exe', 'a'.repeat(256)]) assert.throws(() => validateMetadata({ ...meta(), name }));
+  assert.throws(() => validateMetadata({ ...meta(), mime: {} }));
+});
+
+test('cancellation aborts pending disk writes and drops retained buffers', async t => {
+  let aborted = false, release;
+  const { r } = await prepared(t);
+  r.accept({ write() { return new Promise(resolve => { release = resolve; }); }, async abort() { aborted = true; release?.(); } });
+  r.enqueue(new ArrayBuffer(1)); await tick(); r.close(); await r.queue;
+  assert.equal(aborted, true); assert.equal(r.chunks.length, 0); assert.equal(r.received, 0);
+});
+
+test('peer flooding exceeds bounded queue and aborts storage', async t => {
+  let release;
+  const { r } = await prepared(t, MEMORY_LIMIT);
+  r.accept({ write() { return new Promise(resolve => { release = resolve; }); }, async abort() { release?.(); } });
+  r.enqueue(new ArrayBuffer(CHUNK_SIZE)); await tick();
+  for (let i = 0; i < 130; i++) r.enqueue(new ArrayBuffer(CHUNK_SIZE));
+  assert.equal(r.closed, true); release?.(); await r.queue;
+});
+
+test('stalled transfers time out rather than reporting completion', async t => {
+  const { r, errors } = await prepared(t, 1, { timeout: 10 });
+  r.accept(); await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(r.closed, true); assert.match(errors[0], /timed out/);
+});
+
+test('storage failure never sends successful receipt', async t => {
+  const { r, dc } = await prepared(t);
+  r.accept({ async write() { throw new Error('Disk full'); }, async abort() {} });
+  r.enqueue(new ArrayBuffer(1)); message(r, 'end'); await r.queue;
+  assert.equal(r.closed, true); assert.equal(dc.frames.some(frame => JSON.parse(frame).type === 'complete'), false);
+});
+
+test('tiny chunks cannot bypass the memory cap through per-chunk overhead', async t => {
+  const { r, errors } = await prepared(t, CHUNK_SIZE * 2);
+  r.accept(); r.enqueue(new ArrayBuffer(1)); await r.queue;
+  assert.equal(r.closed, true); assert.match(errors[0], /chunk size/);
+});
+
+test('forged completion or invalid byte acknowledgments cannot report success', async t => {
+  const first = pair(t);
+  first.sender.verify(); first.receiver.verify();
+  await until(() => first.receiver.state === 'choose-storage');
+  message(first.sender, 'complete', { bytes: first.source.length }); await first.sender.queue;
+  assert.equal(first.sender.state, 'closed');
+  const second = pair(t);
+  second.sender.verify(); second.receiver.verify();
+  await until(() => second.receiver.state === 'choose-storage');
+  // Accept without allowing the real receiver to process file data, then forge an ACK.
+  second.b.onmessage = null;
+  message(second.sender, 'accept');
+  await until(() => second.sender.sent >= CHUNK_SIZE);
+  message(second.sender, 'ack', { bytes: 1 }); await second.sender.queue;
+  assert.equal(second.sender.state, 'closed');
+});

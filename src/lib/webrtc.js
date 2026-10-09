@@ -1,98 +1,144 @@
-// P2P with manual signaling: no server, no third party.
-// Peers exchange SDP blobs by copy/paste. ICE gathering runs to completion
-// so the full connection info fits in a single copyable string.
-
-// Chunking / buffering for the data channel.
-export const CHUNK_SIZE = 16 * 1024; // 16 KiB per message
-export const MAX_BUFFERED = 1024 * 1024; // backpressure limit (bytes)
-
-// Built-in public STUN providers. STUN is a stateless, unencrypted UDP
-// lookup of your public IP — the server never sees connection or file data.
+// Manual signaling. Codes are encoded connection details, not encrypted secrets.
+export const CHUNK_SIZE = 16 * 1024;
+export const MAX_BUFFERED = 1024 * 1024;
+export const MAX_SIGNAL_LENGTH = 64 * 1024;
 export const STUN_PROVIDERS = [
   { id: 'google', label: 'Google', url: 'stun:stun.l.google.com:19302' },
   { id: 'cloudflare', label: 'Cloudflare', url: 'stun:stun.cloudflare.com:3478' },
-  { id: 'none', label: 'None (same-network / VPN peers only)', url: null },
+  { id: 'none', label: 'None (direct connections only)', url: null },
 ];
 
-// stunUrl: a URL from STUN_PROVIDERS, or a user-supplied "stun:host:port"
-// string, or null for host candidates only.
-export function createPeerConnection(stunUrl = null) {
-  return new RTCPeerConnection({
-    iceServers: stunUrl ? [{ urls: stunUrl }] : [],
-  });
+export function iceConfiguration({ stunUrl = null, allowTurn = false, turnUrl = '', username = '', credential = '' } = {}) {
+  const iceServers = [];
+  if (stunUrl) {
+    if (!/^stuns?:[^\s/?#@]+$/i.test(stunUrl)) throw new Error('Enter a stun: or stuns: server address.');
+    iceServers.push({ urls: stunUrl });
+  }
+  // Credentials and URLs are ignored unless this user explicitly opts in.
+  if (allowTurn) {
+    if (!/^turns?:[^\s/?#@]+(?:\?transport=(?:udp|tcp))?$/i.test(turnUrl) || !username || !credential) {
+      throw new Error('TURN opt-in requires a turn: or turns: address, username and password.');
+    }
+    iceServers.push({ urls: turnUrl, username, credential });
+  }
+  return { iceServers };
 }
 
-function waitForIceComplete(pc) {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+export function createPeerConnection(options) {
+  return new RTCPeerConnection(iceConfiguration(options));
+}
+
+export function waitForIceComplete(pc, { signal, timeout = 30000 } = {}) {
   return new Promise((resolve, reject) => {
-    const onChange = () => {
-      if (pc.iceGatheringState === 'complete') {
-        pc.removeEventListener('icegatheringstatechange', onChange);
-        resolve();
-      }
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      pc.removeEventListener('icegatheringstatechange', check);
+      pc.removeEventListener('connectionstatechange', check);
+      signal?.removeEventListener('abort', aborted);
     };
-    pc.addEventListener('icegatheringstatechange', onChange);
-    setTimeout(() => {
-      pc.removeEventListener('icegatheringstatechange', onChange);
-      // Resolve anyway — partial candidate lists often still connect fine.
-      resolve();
-    }, 5000);
+    const finish = (err) => { cleanup(); err ? reject(err) : resolve(); };
+    const aborted = () => finish(new Error('Connection cancelled.'));
+    const check = () => {
+      if (signal?.aborted || pc.connectionState === 'closed') aborted();
+      else if (pc.iceGatheringState === 'complete') finish();
+    };
+    pc.addEventListener('icegatheringstatechange', check);
+    pc.addEventListener('connectionstatechange', check);
+    signal?.addEventListener('abort', aborted, { once: true });
+    timer = setTimeout(() => finish(new Error('Connection gathering timed out. Check the server settings and try again.')), timeout);
+    check();
   });
 }
 
-// Sender side: create an offer and return it as a copyable code.
-export async function createOfferCode(pc) {
-  await pc.setLocalDescription(await pc.createOffer());
-  await waitForIceComplete(pc);
-  return encodeSignal(pc.localDescription.sdp);
+export function validateDescription(sdp, { allowTurn = false } = {}) {
+  if (typeof sdp !== 'string' || sdp.length > MAX_SIGNAL_LENGTH || /[^\x09\x0A\x0D\x20-\x7E]/.test(sdp)) {
+    throw new Error('Invalid connection description.');
+  }
+  const lines = sdp.split(/\r?\n/);
+  const media = lines.filter(line => line.startsWith('m='));
+  if (media.length !== 1 || !/^m=application \d+ (?:UDP\/DTLS\/SCTP|DTLS\/SCTP) (?:webrtc-datachannel|\d+)$/.test(media[0])) {
+    throw new Error('Only a single file data channel is supported.');
+  }
+  // Deliberately reject ambiguous fingerprints rather than guessing SDP scope.
+  const fingerprints = lines.filter(line => line.startsWith('a=fingerprint:'));
+  if (fingerprints.length !== 1 || !/^a=fingerprint:sha-256 (?:[\da-f]{2}:){31}[\da-f]{2}$/i.test(fingerprints[0])) {
+    throw new Error('A single full SHA-256 fingerprint is required.');
+  }
+  if (!allowTurn && lines.some(line => /^a=candidate:.*\styp\s+relay(?:\s|$)/i.test(line))) {
+    throw new Error('This code contains a TURN relay. Both people must explicitly enable TURN and create new codes to use a relay.');
+  }
+  return fingerprints[0].slice('a=fingerprint:sha-256 '.length).toUpperCase().replaceAll(':', ' ');
 }
 
-// Receiver side: accept an offer code, return the answer code to send back.
-export async function createAnswerCode(pc, offerText) {
-  await pc.setRemoteDescription({ type: 'offer', sdp: decodeSignal(offerText) });
-  await pc.setLocalDescription(await pc.createAnswer());
-  await waitForIceComplete(pc);
-  return encodeSignal(pc.localDescription.sdp);
-}
-
-// Sender side: apply the answer code the receiver sent back.
-export function acceptAnswerCode(pc, answerText) {
-  return pc.setRemoteDescription({ type: 'answer', sdp: decodeSignal(answerText) });
-}
-
-// Anti-MITM check: extracts the DTLS certificate fingerprints from both
-// descriptions and shortens them for human comparison.
-// Rule: my "local" must equal the peer's "remote" (and vice versa).
-// If both match, nobody interposed on the code exchange.
-export function getFingerprints(pc) {
-  const extract = (sdp) => {
-    const m = sdp?.match(/a=fingerprint:(?:sha-256|sha-384|sha-512) ([0-9A-Fa-f:]+)/);
-    return m ? m[1].toUpperCase() : null;
-  };
-  // The fingerprint is already a certificate hash — its first 5 bytes
-  // (40 bits) are plenty for two humans to read to each other.
-  const shorten = (fp) => (fp ? fp.split(':').slice(0, 5).join(' ') : '—');
+export function getFingerprints(pc, options) {
   return {
-    local: shorten(extract(pc.localDescription?.sdp)),
-    remote: shorten(extract(pc.remoteDescription?.sdp)),
+    local: validateDescription(pc.localDescription?.sdp, options),
+    remote: validateDescription(pc.remoteDescription?.sdp, options),
   };
 }
 
-// SDP is ASCII plus CRLFs, so plain base64 is safe and compact enough (~2-4 KB).
 export function encodeSignal(sdp) {
-  return btoa(sdp).replace(/=+$/, '');
+  const code = btoa(JSON.stringify({ version: 2, sdp })).replace(/=+$/, '');
+  if (code.length > MAX_SIGNAL_LENGTH) throw new Error('Connection code is too large. Reduce the configured network interfaces and try again.');
+  return code;
 }
 
-export function decodeSignal(text) {
-  const clean = String(text).trim().replace(/\s+/g, '');
-  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
-  return atob(padded);
+export function decodeSignal(text, options) {
+  if (typeof text !== 'string' || text.length > MAX_SIGNAL_LENGTH) throw new Error('Connection code is too large.');
+  try {
+    const clean = text.trim().replace(/\s+/g, '');
+    const data = JSON.parse(atob(clean));
+    if (data?.version !== 2) throw new Error('Both people need the current HellCon version.');
+    validateDescription(data.sdp, options);
+    return data.sdp;
+  } catch (err) {
+    if (err instanceof SyntaxError || err.name === 'InvalidCharacterError') throw new Error('Invalid connection code. Paste the complete code.');
+    throw err;
+  }
 }
 
-// Waits until the channel's send buffer drains below MAX_BUFFERED.
-export function waitForBufferDrain(dc) {
-  dc.bufferedAmountLowThreshold = MAX_BUFFERED / 2;
-  return new Promise((resolve) => {
-    dc.addEventListener('bufferedamountlow', resolve, { once: true });
+export async function createOfferCode(pc, options = {}) {
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitForIceComplete(pc, options);
+  validateDescription(pc.localDescription.sdp, options);
+  return encodeSignal(pc.localDescription.sdp);
+}
+
+export async function createAnswerCode(pc, text, options = {}) {
+  await pc.setRemoteDescription({ type: 'offer', sdp: decodeSignal(text, options) });
+  await pc.setLocalDescription(await pc.createAnswer());
+  await waitForIceComplete(pc, options);
+  validateDescription(pc.localDescription.sdp, options);
+  return encodeSignal(pc.localDescription.sdp);
+}
+
+export function acceptAnswerCode(pc, text, options) {
+  return pc.setRemoteDescription({ type: 'answer', sdp: decodeSignal(text, options) });
+}
+
+export function waitForBufferDrain(dc, { signal, timeout = 60000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let timer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      dc.removeEventListener('bufferedamountlow', check);
+      dc.removeEventListener('close', check);
+      dc.removeEventListener('error', failed);
+      signal?.removeEventListener('abort', failed);
+    };
+    const finish = err => { cleanup(); err ? reject(err) : resolve(); };
+    const failed = () => finish(new Error('Transfer interrupted.'));
+    const check = () => {
+      if (signal?.aborted || dc.readyState !== 'open') failed();
+      else if (dc.bufferedAmount <= MAX_BUFFERED / 2) finish();
+    };
+    dc.bufferedAmountLowThreshold = MAX_BUFFERED / 2;
+    dc.addEventListener('bufferedamountlow', check);
+    dc.addEventListener('close', check);
+    dc.addEventListener('error', failed);
+    signal?.addEventListener('abort', failed, { once: true });
+    timer = setTimeout(() => finish(new Error('Transfer stalled.')), timeout);
+    check();
   });
 }
