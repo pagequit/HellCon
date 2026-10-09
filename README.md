@@ -76,7 +76,9 @@ relay candidates it accepts, not arbitrary software run by the other person.
 When a credential endpoint is configured (including the local development setup
 below), **Use the configured relay with temporary credentials** replaces manual
 credential entry. The app fetches fresh credentials for each new connection,
-only after TURN opt-in. Uncheck it to use a different relay manually.
+only after TURN opt-in. The issued relay address, username and masked password
+appear in read-only fields while the connection is active. Uncheck it to use a
+different relay manually.
 
 TURN credentials stay in the current component's memory; the app does not persist
 them or include them in codes. The relay receives its authentication exchange and
@@ -150,7 +152,7 @@ bun run test                     # protocol and temporary-credential unit tests
 bun run test:turn                # real Chromium file transfer, forced TURN/UDP
 bun run test:turn --tcp          # same test, TURN/TCP only
 bun run build
-bun run test:browser             # direct-path browser regressions
+bun run test:browser             # direct-path browser regressions and axe accessibility checks
 docker compose --env-file .env.development logs --tail=50 coturn
 ```
 
