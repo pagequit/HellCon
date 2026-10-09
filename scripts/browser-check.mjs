@@ -8,8 +8,12 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const provider = process.argv.includes('--default-network') ? 'google' : 'none';
+const turn = process.argv.includes('--turn');
+const transport = process.argv.includes('--tcp') ? 'tcp' : 'udp';
+const vite = turn ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
 const profile = await mkdtemp(join(tmpdir(), 'hellcon-browser-'));
 const server = createServer(async (req, res) => {
+  if (vite) return vite.middlewares(req, res);
   try {
     const pathname = new URL(req.url, 'http://localhost').pathname;
     const base = pathname.startsWith('/src/lib/') ? root : join(root, 'dist');
@@ -61,6 +65,19 @@ async function page() {
   const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
   await call('Runtime.enable', {}, sessionId);
   await call('Page.enable', {}, sessionId);
+  if (turn) await call('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.__peers = [];
+    const NativePC = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends NativePC {
+      constructor(config) { super({ ...config, iceTransportPolicy: 'relay' }); window.__peers.push(this); }
+      setConfiguration(config) {
+        const iceServers = config.iceServers.filter(s => s.username).map(s => ({ ...s,
+          urls: (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(url => url.endsWith('transport=${transport}'))
+        }));
+        super.setConfiguration({ ...config, iceServers, iceTransportPolicy: 'relay' });
+      }
+    };
+  ` }, sessionId);
   await call('Page.navigate', { url: origin }, sessionId);
   for (let n = 0; n < 100; n++) {
     try { if (await evaluate(sessionId, `location.origin === ${JSON.stringify(origin)} && document.readyState === 'complete'`)) break; }
@@ -72,16 +89,19 @@ async function page() {
 }
 const click = (session, label) => evaluate(session, `(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(label)}); if (!b || b.disabled) throw new Error('Unavailable button: ' + ${JSON.stringify(label)}); b.click(); })()`);
 const input = (session, selector, value) => evaluate(session, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); })()`);
+const enableTurn = session => evaluate(session, `(() => { const checkbox = document.querySelector('.checkbox input'); if (!checkbox.checked) checkbox.click(); })()`);
 async function connect(sender, receiver, size) {
   await evaluate(sender, `(() => { const input = document.querySelector('#file-input'); const files = new DataTransfer(); files.items.add(new File([new Uint8Array(${size}).fill(123)], 'browser-test.bin')); input.files = files.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await input(sender, '#stun-provider', provider);
   await input(receiver, '#stun-provider', provider);
+  if (turn) { await enableTurn(sender); await enableTurn(receiver); }
   await click(sender, 'Create code'); await wait(sender, "!!document.querySelector('#output-code')");
   const offer = await evaluate(sender, "document.querySelector('#output-code').value");
   await input(receiver, '#offer-input', 'invalid-code!');
   await click(receiver, 'Accept & create answer');
   await wait(receiver, "!!document.querySelector('[role=alert]')");
   assert.equal(await evaluate(receiver, "document.querySelector('#offer-input').disabled"), false);
+  if (turn) await enableTurn(receiver);
   await input(receiver, '#offer-input', offer); await click(receiver, 'Accept & create answer');
   await wait(receiver, "!!document.querySelector('#output-code')");
   const answer = await evaluate(receiver, "document.querySelector('#output-code').value");
@@ -100,6 +120,21 @@ async function connect(sender, receiver, size) {
   assert.equal(await evaluate(receiver, "!!document.querySelector('.incoming')"), false);
   await click(receiver, 'Both fingerprints match — confirm');
   await wait(receiver, "!!document.querySelector('.incoming')");
+  if (turn) {
+    for (const session of [sender, receiver]) {
+      const types = await evaluate(session, `(async () => {
+        for (let attempt = 0; attempt < 50; attempt++) {
+          const stats = await window.__peers.at(-1).getStats();
+          const transport = [...stats.values()].find(s => s.type === 'transport' && s.selectedCandidatePairId);
+          const pair = transport && stats.get(transport.selectedCandidatePairId);
+          if (pair) return [stats.get(pair.localCandidateId)?.candidateType, stats.get(pair.remoteCandidateId)?.candidateType];
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        throw new Error('No selected ICE candidate pair in WebRTC statistics');
+      })()`);
+      assert.deepEqual(types, ['relay', 'relay'], 'Both ends must actually use relay candidates');
+    }
+  }
 }
 try {
   const sender = await page(), receiver = await page();
@@ -129,10 +164,12 @@ try {
   await click(receiver, 'Receive in memory (up to 64 MiB)');
   await wait(sender, "document.querySelector('[role=status]').textContent.includes('confirmed the complete file')");
   console.log('PASS: fresh code exchange after a failed transfer succeeds without reloading either page.');
+  if (turn) console.log(`PASS: forced TURN over ${transport.toUpperCase()}, relay candidates at both ends, exact file bytes and receipt.`);
   assert.deepEqual(browserErrors, []);
 } finally {
   browser.kill();
   await new Promise(resolve => { if (browser.exitCode !== null) resolve(); else browser.once('exit', resolve); });
   await new Promise(resolve => server.close(resolve));
+  await vite?.close();
   await rm(profile, { recursive: true, force: true, maxRetries: 3 });
 }

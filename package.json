@@ -6,6 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:setup": "node scripts/dev-setup.mjs",
+    "turn:up": "docker compose --env-file .env.development up -d",
+    "turn:down": "docker compose --env-file .env.development down",
+    "test:turn": "node scripts/browser-check.mjs --turn",
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test",

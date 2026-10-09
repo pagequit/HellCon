@@ -2,6 +2,7 @@
 import { STUN_PROVIDERS } from '../lib/webrtc.js';
 const settings = defineModel({ required: true });
 defineProps({ disabled: Boolean });
+const iceEndpoint = import.meta.env.VITE_ICE_ENDPOINT || '';
 </script>
 
 <template>
@@ -17,9 +18,12 @@ defineProps({ disabled: Boolean });
     <label class="checkbox"><input type="checkbox" v-model="settings.allowTurn" /> Allow a TURN relay for this connection (opt-in)</label>
     <template v-if="settings.allowTurn">
       <p class="status">Both people must opt in. Your browser may contact this relay and route encrypted file traffic through it. The operator sees addresses, timing and traffic volume, and may charge for bandwidth. Use credentials you are authorized to use; they remain in this tab.</p>
-      <input v-model="settings.turnUrl" class="stun-input" aria-label="TURN address" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" />
-      <input v-model="settings.username" class="stun-input" aria-label="TURN username" placeholder="TURN username" autocomplete="off" />
-      <input v-model="settings.credential" class="stun-input" type="password" aria-label="TURN password" placeholder="TURN password" autocomplete="off" />
+      <label v-if="iceEndpoint" class="checkbox"><input type="checkbox" v-model="settings.managedTurn" /> Use the configured relay with temporary credentials</label>
+      <template v-if="!iceEndpoint || !settings.managedTurn">
+        <input v-model="settings.turnUrl" class="stun-input" aria-label="TURN address" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" />
+        <input v-model="settings.username" class="stun-input" aria-label="TURN username" placeholder="TURN username" autocomplete="off" />
+        <input v-model="settings.credential" class="stun-input" type="password" aria-label="TURN password" placeholder="TURN password" autocomplete="off" />
+      </template>
     </template>
   </fieldset>
 </template>
