@@ -1,3 +1,31 @@
+import { asError, isRecord, isStringArray } from './validation.ts';
+
+export interface IceOptions {
+  stunUrl?: string | null;
+  allowTurn?: boolean;
+  managedTurn?: boolean;
+  turnUrl?: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface NetworkSettings {
+  stunChoice: 'google' | 'cloudflare' | 'none' | 'custom';
+  customStun: string;
+  allowTurn: boolean;
+  managedTurn: boolean;
+  turnUrl: string;
+  username: string;
+  credential: string;
+}
+
+export interface WaitOptions { signal?: AbortSignal; timeout?: number }
+type SignalOptions = WaitOptions & Pick<IceOptions, 'allowTurn'>;
+export interface Fingerprints { local: string; remote: string }
+export type IcePeer = EventTarget & Pick<RTCPeerConnection, 'iceGatheringState' | 'connectionState'>;
+export type BufferedChannel = EventTarget & Pick<RTCDataChannel, 'readyState' | 'bufferedAmount' | 'bufferedAmountLowThreshold'>;
+type CredentialFetch = (url: string, init: RequestInit) => Promise<Pick<Response, 'ok' | 'json'>>;
+
 // Manual signaling. Codes are encoded connection details, not encrypted secrets.
 export const CHUNK_SIZE = 16 * 1024;
 export const MAX_BUFFERED = 1024 * 1024;
@@ -8,8 +36,8 @@ export const STUN_PROVIDERS = [
   { id: 'none', label: 'None (direct connections only)', url: null },
 ];
 
-export function iceConfiguration({ stunUrl = null, allowTurn = false, turnUrl = '', username = '', credential = '' } = {}) {
-  const iceServers = [];
+export function iceConfiguration({ stunUrl = null, allowTurn = false, turnUrl = '', username = '', credential = '' }: IceOptions = {}): { iceServers: RTCIceServer[] } {
+  const iceServers: RTCIceServer[] = [];
   if (stunUrl) {
     if (!/^stuns?:[^\s/?#@]+$/i.test(stunUrl)) throw new Error('Enter a stun: or stuns: server address.');
     iceServers.push({ urls: stunUrl });
@@ -25,35 +53,43 @@ export function iceConfiguration({ stunUrl = null, allowTurn = false, turnUrl = 
   return { iceServers };
 }
 
-export async function fetchTurnOptions(options, endpoint, { signal, fetchImpl = fetch } = {}) {
+export async function fetchTurnOptions(options: IceOptions, endpoint: string, { signal, fetchImpl = fetch }: { signal?: AbortSignal; fetchImpl?: CredentialFetch } = {}): Promise<IceOptions> {
   if (!options.allowTurn || !options.managedTurn || !endpoint) return options;
   const response = await fetchImpl(endpoint, { credentials: 'same-origin', cache: 'no-store', signal });
   if (!response.ok) throw new Error('Could not obtain TURN credentials. Check the local dev server.');
-  const { expiresAt, iceServers } = await response.json();
-  const turn = iceServers?.find(server => {
-    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
-    return urls.length && urls.every(url => /^turns?:/i.test(url));
+  const data: unknown = await response.json();
+  if (!isRecord(data) || typeof data.expiresAt !== 'number' || !Number.isFinite(data.expiresAt) ||
+      data.expiresAt <= Date.now() / 1000 + 30 || !Array.isArray(data.iceServers)) {
+    throw new Error('Missing or expired TURN credentials.');
+  }
+  const turn: unknown = data.iceServers.find((server: unknown) => {
+    if (!isRecord(server)) return false;
+    const urls: unknown[] = Array.isArray(server.urls) ? server.urls : [server.urls];
+    return urls.length > 0 && urls.every(url => typeof url === 'string' && /^turns?:/i.test(url));
   });
-  if (!turn || !Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000 + 30) throw new Error('Missing or expired TURN credentials.');
+  if (!isRecord(turn) || typeof turn.username !== 'string' || typeof turn.credential !== 'string' ||
+      !(typeof turn.urls === 'string' || isStringArray(turn.urls))) {
+    throw new Error('Missing or invalid TURN credentials.');
+  }
   const result = { ...options, turnUrl: turn.urls, username: turn.username, credential: turn.credential };
-  iceConfiguration(result); // Validate before passing server-supplied data to WebRTC.
+  iceConfiguration(result);
   return result;
 }
 
-export function createPeerConnection(options) {
+export function createPeerConnection(options: IceOptions) {
   return new RTCPeerConnection(iceConfiguration(options));
 }
 
-export function waitForIceComplete(pc, { signal, timeout = 30000 } = {}) {
-  return new Promise((resolve, reject) => {
-    let timer;
+export function waitForIceComplete(pc: IcePeer, { signal, timeout = 30000 }: WaitOptions = {}) {
+  return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       clearTimeout(timer);
       pc.removeEventListener('icegatheringstatechange', check);
       pc.removeEventListener('connectionstatechange', check);
       signal?.removeEventListener('abort', aborted);
     };
-    const finish = (err) => { cleanup(); err ? reject(err) : resolve(); };
+    const finish = (err?: Error) => { cleanup(); err ? reject(err) : resolve(); };
     const aborted = () => finish(new Error('Connection cancelled.'));
     const check = () => {
       if (signal?.aborted || pc.connectionState === 'closed') aborted();
@@ -67,7 +103,7 @@ export function waitForIceComplete(pc, { signal, timeout = 30000 } = {}) {
   });
 }
 
-export function validateDescription(sdp, { allowTurn = false } = {}) {
+export function validateDescription(sdp: unknown, { allowTurn = false }: Pick<IceOptions, 'allowTurn'> = {}) {
   if (typeof sdp !== 'string' || sdp.length > MAX_SIGNAL_LENGTH || /[^\x09\x0A\x0D\x20-\x7E]/.test(sdp)) {
     throw new Error('Invalid connection description.');
   }
@@ -87,55 +123,58 @@ export function validateDescription(sdp, { allowTurn = false } = {}) {
   return fingerprints[0].slice('a=fingerprint:sha-256 '.length).toUpperCase().replaceAll(':', ' ');
 }
 
-export function getFingerprints(pc, options) {
+export function getFingerprints(pc: { localDescription: { sdp: string } | null; remoteDescription: { sdp: string } | null }, options?: Pick<IceOptions, 'allowTurn'>): Fingerprints {
   return {
     local: validateDescription(pc.localDescription?.sdp, options),
     remote: validateDescription(pc.remoteDescription?.sdp, options),
   };
 }
 
-export function encodeSignal(sdp) {
+export function encodeSignal(sdp: string) {
   const code = btoa(JSON.stringify({ version: 2, sdp })).replace(/=+$/, '');
   if (code.length > MAX_SIGNAL_LENGTH) throw new Error('Connection code is too large. Reduce the configured network interfaces and try again.');
   return code;
 }
 
-export function decodeSignal(text, options) {
+export function decodeSignal(text: unknown, options?: Pick<IceOptions, 'allowTurn'>): string {
   if (typeof text !== 'string' || text.length > MAX_SIGNAL_LENGTH) throw new Error('Connection code is too large.');
   try {
     const clean = text.trim().replace(/\s+/g, '');
-    const data = JSON.parse(atob(clean));
-    if (data?.version !== 2) throw new Error('Both people need the current HellCon version.');
+    const data: unknown = JSON.parse(atob(clean));
+    if (!isRecord(data) || data.version !== 2) throw new Error('Both people need the current HellCon version.');
+    if (typeof data.sdp !== 'string') throw new Error('Invalid connection description.');
     validateDescription(data.sdp, options);
     return data.sdp;
   } catch (err) {
-    if (err instanceof SyntaxError || err.name === 'InvalidCharacterError') throw new Error('Invalid connection code. Paste the complete code.');
+    if (err instanceof SyntaxError || asError(err).name === 'InvalidCharacterError') throw new Error('Invalid connection code. Paste the complete code.');
     throw err;
   }
 }
 
-export async function createOfferCode(pc, options = {}) {
+export async function createOfferCode(pc: RTCPeerConnection, options: SignalOptions = {}) {
   await pc.setLocalDescription(await pc.createOffer());
   await waitForIceComplete(pc, options);
+  if (!pc.localDescription) throw new Error('Missing local connection description.');
   validateDescription(pc.localDescription.sdp, options);
   return encodeSignal(pc.localDescription.sdp);
 }
 
-export async function createAnswerCode(pc, text, options = {}) {
+export async function createAnswerCode(pc: RTCPeerConnection, text: string, options: SignalOptions = {}) {
   await pc.setRemoteDescription({ type: 'offer', sdp: decodeSignal(text, options) });
   await pc.setLocalDescription(await pc.createAnswer());
   await waitForIceComplete(pc, options);
+  if (!pc.localDescription) throw new Error('Missing local connection description.');
   validateDescription(pc.localDescription.sdp, options);
   return encodeSignal(pc.localDescription.sdp);
 }
 
-export function acceptAnswerCode(pc, text, options) {
+export function acceptAnswerCode(pc: RTCPeerConnection, text: string, options?: SignalOptions) {
   return pc.setRemoteDescription({ type: 'answer', sdp: decodeSignal(text, options) });
 }
 
-export function waitForBufferDrain(dc, { signal, timeout = 60000 } = {}) {
-  return new Promise((resolve, reject) => {
-    let timer;
+export function waitForBufferDrain(dc: BufferedChannel, { signal, timeout = 60000 }: WaitOptions = {}) {
+  return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       clearTimeout(timer);
       dc.removeEventListener('bufferedamountlow', check);
@@ -143,7 +182,7 @@ export function waitForBufferDrain(dc, { signal, timeout = 60000 } = {}) {
       dc.removeEventListener('error', failed);
       signal?.removeEventListener('abort', failed);
     };
-    const finish = err => { cleanup(); err ? reject(err) : resolve(); };
+    const finish = (err?: Error) => { cleanup(); err ? reject(err) : resolve(); };
     const failed = () => finish(new Error('Transfer interrupted.'));
     const check = () => {
       if (signal?.aborted || dc.readyState !== 'open') failed();

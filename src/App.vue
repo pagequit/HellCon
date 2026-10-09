@@ -1,9 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { ref } from 'vue';
 import SendPanel from './components/SendPanel.vue';
 import ReceivePanel from './components/ReceivePanel.vue';
 
-const mode = ref('send');
+const mode = ref<'send' | 'receive'>('send');
 </script>
 
 <template>

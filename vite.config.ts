@@ -1,6 +1,6 @@
 import { defineConfig, loadEnv } from 'vite';
 import vue from '@vitejs/plugin-vue';
-import { iceMiddleware } from './dev/ice-server.js';
+import { iceMiddleware } from './dev/ice-server.ts';
 
 // base './' so the built app can be served from any static path (or opened from a subdirectory)
 export default defineConfig(({ mode }) => {

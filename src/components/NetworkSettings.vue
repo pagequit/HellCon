@@ -1,7 +1,8 @@
-<script setup>
-import { STUN_PROVIDERS } from '../lib/webrtc.js';
-const settings = defineModel({ required: true });
-defineProps({ disabled: Boolean });
+<script setup lang="ts">
+import type { NetworkSettings } from '../lib/webrtc.ts';
+import { STUN_PROVIDERS } from '../lib/webrtc.ts';
+const settings = defineModel<NetworkSettings>({ required: true });
+defineProps<{ disabled?: boolean }>();
 const iceEndpoint = import.meta.env.VITE_ICE_ENDPOINT || '';
 </script>
 

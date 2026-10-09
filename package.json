@@ -6,21 +6,28 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:setup": "node scripts/dev-setup.mjs",
+    "dev:setup": "node scripts/dev-setup.ts",
     "turn:up": "docker compose --env-file .env.development up -d",
     "turn:down": "docker compose --env-file .env.development down",
-    "test:turn": "node scripts/browser-check.mjs --turn",
-    "build": "vite build",
+    "test:turn": "node scripts/browser-check.ts --turn",
+    "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --test",
-    "test:browser": "node scripts/browser-check.mjs",
-    "test:cross-browser": "node scripts/cross-browser-check.mjs"
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "node scripts/browser-check.ts",
+    "test:cross-browser": "node scripts/cross-browser-check.ts",
+    "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
     "vue": "^3.5.43"
   },
   "devDependencies": {
+    "@types/node": "^22",
     "@vitejs/plugin-vue": "^6.0.9",
-    "vite": "^7.3.7"
+    "typescript": "~5.9.3",
+    "vite": "^8",
+    "vue-tsc": "^3.3.12"
+  },
+  "engines": {
+    "node": ">=22.18.0"
   }
 }

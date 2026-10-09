@@ -1,0 +1,189 @@
+// Dependency-free Chromium integration check. Run after `bun run build`.
+import { Readable, Writable } from 'node:stream';
+import { installBrowserContext, forceRelay, relayCandidateTypes, simulateSlowDisk } from './browser-context.ts';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const provider = process.argv.includes('--default-network') ? 'google' : 'none';
+const turn = process.argv.includes('--turn');
+const transport = process.argv.includes('--tcp') ? 'tcp' : 'udp';
+const vite = turn ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
+const profile = await mkdtemp(join(tmpdir(), 'hellcon-browser-'));
+const server = createServer(async (req, res) => {
+  if (vite) return vite.middlewares(req, res);
+  try {
+    const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const base = join(root, 'dist');
+    const path = resolve(base, '.' + (pathname === '/' ? '/index.html' : pathname));
+    if (!path.startsWith(base + '/')) throw new Error('Invalid path');
+    const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png' };
+    res.setHeader('Content-Type', types[extname(path)] || 'application/octet-stream');
+    res.end(await readFile(path));
+  } catch { res.statusCode = 404; res.end(); }
+});
+await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+const address = server.address();
+assert.ok(address && typeof address !== 'string');
+const origin = `http://127.0.0.1:${address.port}`;
+const browser = spawn(process.env.CHROMIUM_PATH || '/usr/bin/chromium', [
+  '--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
+  '--no-first-run', '--no-default-browser-check', `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
+], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+interface ProtocolResults {
+  'Target.createTarget': { targetId: string };
+  'Target.attachToTarget': { sessionId: string };
+  'Runtime.enable': object;
+  'Page.enable': object;
+  'Page.navigate': object;
+  'Page.addScriptToEvaluateOnNewDocument': object;
+  'Runtime.evaluate': { exceptionDetails?: unknown; result: { value?: unknown } };
+}
+interface ProtocolMessage {
+  id?: number;
+  method?: string;
+  params?: { exceptionDetails?: unknown };
+  error?: unknown;
+  result?: unknown;
+}
+const pipeIn = browser.stdio[3], pipeOut = browser.stdio[4];
+assert.ok(pipeIn instanceof Writable && pipeOut instanceof Readable && browser.stderr);
+const commandPipe = pipeIn;
+let stderr = '', nextId = 0, buffer = '';
+const pending = new Map<number, (message: ProtocolMessage) => void>();
+const browserErrors: unknown[] = [];
+browser.stderr.on('data', data => { stderr += data; });
+pipeIn.on('error', () => {}); pipeOut.on('error', () => {});
+pipeOut.on('data', data => {
+  buffer += data;
+  let end;
+  while ((end = buffer.indexOf('\0')) !== -1) {
+    const message: ProtocolMessage = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
+    if (message.id) { pending.get(message.id)?.(message); pending.delete(message.id); }
+    if (message.method === 'Runtime.exceptionThrown') browserErrors.push(message.params?.exceptionDetails);
+  }
+});
+function call<M extends keyof ProtocolResults>(method: M, params: Record<string, unknown> = {}, sessionId?: string): Promise<ProtocolResults[M]> {
+  return new Promise((resolve, reject) => {
+    const id = ++nextId;
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`Timed out: ${method}\n${stderr.slice(-1500)}`)); }, 45000);
+    pending.set(id, message => { clearTimeout(timer); message.error ? reject(new Error(JSON.stringify(message.error))) : resolve(message.result as ProtocolResults[M]); });
+    commandPipe.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
+  });
+}
+async function evaluate<T, Args extends unknown[]>(session: string, fn: (...args: Args) => T, ...args: Args): Promise<Awaited<T>> {
+  const expression = `(${fn.toString()})(...${JSON.stringify(args)})`;
+  const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, session);
+  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+  // CDP returns the serialized result of this exact callback.
+  return result.result.value as Awaited<T>;
+}
+async function wait(session: string, check: () => unknown) {
+  const expression = `window.__hellcon.wait(${check.toString()})`;
+  const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, session);
+  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+}
+async function page() {
+  const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
+  await call('Runtime.enable', {}, sessionId);
+  await call('Page.enable', {}, sessionId);
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: `(${installBrowserContext.toString()})()` }, sessionId);
+  if (turn) await call('Page.addScriptToEvaluateOnNewDocument', { source: `(${forceRelay.toString()})(${JSON.stringify(transport)})` }, sessionId);
+  await call('Page.navigate', { url: origin }, sessionId);
+  for (let n = 0; n < 100; n++) {
+    try { if (await evaluate(sessionId, (expected: string) => location.origin === expected && document.readyState === 'complete', origin)) break; }
+    catch (err) { if (!(err instanceof Error) || !err.message.includes('context')) throw err; }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await wait(sessionId, () => !!document.querySelector('#stun-provider'));
+  return sessionId;
+}
+const click = (session: string, label: string) => evaluate(session, (label: string) => window.__hellcon.click(label), label);
+const input = (session: string, selector: string, value: string) => evaluate(session, (selector: string, value: string) => window.__hellcon.input(selector, value), selector, value);
+const enableTurn = (session: string) => evaluate(session, () => {
+  const checkbox = window.__hellcon.element<HTMLInputElement>('.checkbox input');
+  if (!checkbox.checked) checkbox.click();
+});
+async function connect(sender: string, receiver: string, size: number) {
+  await evaluate(sender, (size: number) => window.__hellcon.chooseFile(size, 'browser-test.bin'), size);
+  await input(sender, '#stun-provider', provider);
+  await input(receiver, '#stun-provider', provider);
+  if (turn) { await enableTurn(sender); await enableTurn(receiver); }
+  await click(sender, 'Create code'); await wait(sender, () => !!document.querySelector('#output-code'));
+  const offer = await evaluate(sender, () => window.__hellcon.element<HTMLTextAreaElement>('#output-code').value);
+  await input(receiver, '#offer-input', 'invalid-code!');
+  await click(receiver, 'Accept & create answer');
+  await wait(receiver, () => !!document.querySelector('[role=alert]'));
+  assert.equal(await evaluate(receiver, () => window.__hellcon.element<HTMLTextAreaElement>('#offer-input').disabled), false);
+  if (turn) await enableTurn(receiver);
+  await input(receiver, '#offer-input', offer); await click(receiver, 'Accept & create answer');
+  await wait(receiver, () => !!document.querySelector('#output-code'));
+  const answer = await evaluate(receiver, () => window.__hellcon.element<HTMLTextAreaElement>('#output-code').value);
+  await input(sender, '#answer-input', 'invalid-answer!'); await click(sender, 'Connect');
+  await wait(sender, () => !!document.querySelector('[role=alert]'));
+  assert.equal(await evaluate(sender, () => window.__hellcon.element<HTMLTextAreaElement>('#output-code')?.value), offer);
+  assert.equal(await evaluate(sender, () => window.__hellcon.element<HTMLTextAreaElement>('#answer-input').disabled), false);
+  await input(sender, '#answer-input', answer); await click(sender, 'Connect');
+  await wait(sender, () => !!document.querySelector('.fingerprint'));
+  const sf = await evaluate(sender, () => [...document.querySelectorAll('.fp-row code')].map(e => e.textContent));
+  const rf = await evaluate(receiver, () => [...document.querySelectorAll('.fp-row code')].map(e => e.textContent));
+  assert.equal(sf[0], rf[1]); assert.equal(sf[1], rf[0]); assert.equal(sf[0]?.split(' ').length, 32);
+  assert.equal(await evaluate(receiver, () => !!document.querySelector('.incoming')), false);
+  await click(sender, 'Both fingerprints match — confirm');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(await evaluate(receiver, () => !!document.querySelector('.incoming')), false);
+  await click(receiver, 'Both fingerprints match — confirm');
+  await wait(receiver, () => !!document.querySelector('.incoming'));
+  if (turn) {
+    for (const session of [sender, receiver]) {
+      const types = await evaluate(session, relayCandidateTypes);
+      assert.deepEqual(types, ['relay', 'relay'], 'Both ends must actually use relay candidates');
+    }
+  }
+}
+try {
+  const sender = await page(), receiver = await page();
+  await click(receiver, 'Receive');
+  assert.equal(await evaluate(sender, () => window.__hellcon.element<HTMLInputElement>('.checkbox input').checked), false);
+  await connect(sender, receiver, 2 * 1024 * 1024 + 7);
+  await click(receiver, 'Receive in memory (up to 64 MiB)');
+  await wait(sender, () => window.__hellcon.element('[role=status]').textContent?.includes('confirmed the complete file'));
+  const data = await evaluate(receiver, async () => {
+    const response = await fetch(window.__hellcon.element<HTMLAnchorElement>('a.download').href);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { length: bytes.length, valid: bytes.every(b => b === 123) };
+  });
+  assert.deepEqual(data, { length: 2 * 1024 * 1024 + 7, valid: true });
+  console.log('PASS: real two-page WebRTC flow; full fingerprints; no metadata before both confirmations; exact file and receipt.');
+  console.log('PASS: invalid offers can be replaced; invalid answers can be corrected without losing the live offer.');
+  await click(sender, 'Reset'); await click(receiver, 'Reset');
+  assert.equal(await evaluate(sender, () => window.__hellcon.element('[role=status]').textContent), 'Choose a file to start.');
+  assert.equal(await evaluate(receiver, () => window.__hellcon.element('[role=status]').textContent), 'Paste the sender’s connection code to start.');
+  console.log('PASS: Reset restores the ready state on both sides.');
+  await evaluate(receiver, simulateSlowDisk);
+  await connect(sender, receiver, 2 * 1024 * 1024);
+  await click(receiver, 'Choose destination & receive to disk');
+  await wait(receiver, () => !!window.__hellcon.releaseWrite);
+  await click(sender, 'Receive');
+  await wait(receiver, () => window.__hellcon.aborted);
+  assert.equal(await evaluate(receiver, () => !!document.querySelector('a.download')), false);
+  console.log('PASS: switching away from Send closes the connection and aborts the receiver’s pending disk write.');
+  await click(sender, 'Send'); await click(receiver, 'Reset');
+  await connect(sender, receiver, 2048);
+  await click(receiver, 'Receive in memory (up to 64 MiB)');
+  await wait(sender, () => window.__hellcon.element('[role=status]').textContent?.includes('confirmed the complete file'));
+  console.log('PASS: fresh code exchange after a failed transfer succeeds without reloading either page.');
+  if (turn) console.log(`PASS: forced TURN over ${transport.toUpperCase()}, relay candidates at both ends, exact file bytes and receipt.`);
+  assert.deepEqual(browserErrors, []);
+} finally {
+  browser.kill();
+  await new Promise<void>(resolve => { if (browser.exitCode !== null || browser.signalCode !== null) resolve(); else browser.once('exit', () => resolve()); });
+  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  await vite?.close();
+  await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+}

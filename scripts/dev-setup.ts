@@ -7,6 +7,6 @@ try {
     { flag: 'wx', mode: 0o600 });
   console.log('Created .env.development with a private development TURN secret.');
 } catch (error) {
-  if (error.code !== 'EEXIST') throw error;
+  if (!(error instanceof Error) || !('code' in error) || error.code !== 'EEXIST') throw error;
   console.log('.env.development already exists; left unchanged. See .env.example for required settings.');
 }

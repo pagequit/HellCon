@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { iceConfiguration, validateDescription, getFingerprints, encodeSignal, decodeSignal, waitForIceComplete, waitForBufferDrain, MAX_SIGNAL_LENGTH, MAX_BUFFERED } from '../src/lib/webrtc.js';
+import { iceConfiguration, validateDescription, getFingerprints, encodeSignal, decodeSignal, waitForIceComplete, waitForBufferDrain, MAX_SIGNAL_LENGTH, MAX_BUFFERED } from '../src/lib/webrtc.ts';
 const fingerprint = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, '0')).join(':');
 const sdp = `v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 ${fingerprint}\r\n`;
 
@@ -36,7 +36,7 @@ test('signals round-trip but reject legacy, malformed and oversized codes', () =
   assert.throws(() => decodeSignal(btoa(JSON.stringify({ version: 1, sdp }))));
 });
 
-class Peer extends EventTarget { iceGatheringState = 'gathering'; connectionState = 'new'; }
+class Peer extends EventTarget { iceGatheringState: RTCIceGatheringState = 'gathering'; connectionState: RTCPeerConnectionState = 'new'; }
 
 test('ICE gathering waits for completion, rejects timeout, and supports cancellation', async () => {
   const pc = new Peer();
@@ -49,7 +49,11 @@ test('ICE gathering waits for completion, rejects timeout, and supports cancella
 });
 
 test('buffer wait resolves when already drained and rejects close or cancellation', async () => {
-  const channel = new EventTarget(); channel.readyState = 'open'; channel.bufferedAmount = 0;
+  const channel = new class extends EventTarget {
+    readyState: RTCDataChannelState = 'open';
+    bufferedAmount = 0;
+    bufferedAmountLowThreshold = 0;
+  }();
   await waitForBufferDrain(channel);
   channel.bufferedAmount = MAX_BUFFERED + 1;
   const wait = waitForBufferDrain(channel); channel.readyState = 'closed'; channel.dispatchEvent(new Event('close'));
