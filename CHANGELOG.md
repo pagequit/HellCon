@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.0.2] - 2026-10-09
+
+### Added
+
+- Local coturn setup with temporary relay credentials issued per connection and
+  browser checks for UDP and TCP relay paths.
+- Automated axe accessibility checks in both transfer modes and during and
+  after a file transfer.
+
+### Changed
+
+- Migrated the app, development scripts, and tests to TypeScript. TypeScript 6
+  keeps Vue type checking and production builds working.
+- Show managed relay details in read-only fields while a connection is active.
+- Improved button contrast and focus visibility with an orange accent and
+  slightly larger button text.
+- Added a main landmark, skip link, accessible transfer-mode state, and a
+  heading for fingerprint verification.
+
 ## [0.0.1] - 2026-10-09
 
 ### Added

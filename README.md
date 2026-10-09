@@ -1,6 +1,6 @@
 # HellCon
 
-Current version: **0.0.1**. See the [changelog](CHANGELOG.md) for release notes
+Current version: **0.0.2**. See the [changelog](CHANGELOG.md) for release notes
 and compatibility changes.
 
 Browser-to-browser file sharing with Vue 3 and WebRTC. No accounts, signaling
