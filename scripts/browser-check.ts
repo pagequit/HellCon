@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const axeSource = await readFile(join(root, 'node_modules/axe-core/axe.min.js'), 'utf8');
 const provider = process.argv.includes('--default-network') ? 'google' : 'none';
@@ -88,20 +88,21 @@ async function wait(session: string, check: () => unknown) {
   const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, session);
   if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
 }
-async function page() {
+async function page(url = origin) {
   const { targetId } = await call('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
   await call('Runtime.enable', {}, sessionId);
   await call('Page.enable', {}, sessionId);
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `(${installBrowserContext.toString()})()` }, sessionId);
   if (turn) await call('Page.addScriptToEvaluateOnNewDocument', { source: `(${forceRelay.toString()})(${JSON.stringify(transport)})` }, sessionId);
-  await call('Page.navigate', { url: origin }, sessionId);
+  await call('Page.navigate', { url }, sessionId);
   for (let n = 0; n < 100; n++) {
-    try { if (await evaluate(sessionId, (expected: string) => location.origin === expected && document.readyState === 'complete', origin)) break; }
+    try { if (await evaluate(sessionId, (expected: string) => location.href.startsWith(expected) && document.readyState === 'complete', url)) break; }
     catch (err) { if (!(err instanceof Error) || !err.message.includes('context')) throw err; }
     await new Promise(resolve => setTimeout(resolve, 20));
   }
-  await wait(sessionId, () => !!document.querySelector('#stun-provider'));
+  try { await wait(sessionId, () => !!document.querySelector('#stun-provider')); }
+  catch (error) { throw new Error(`${url}: ${String(error)}; browser errors: ${JSON.stringify(browserErrors)}`); }
   return sessionId;
 }
 async function checkAccessibility(session: string, mode: string) {
@@ -159,6 +160,23 @@ async function connect(sender: string, receiver: string, size: number) {
 }
 try {
   const sender = await page(), receiver = await page();
+  if (!turn) {
+    const localUrl = pathToFileURL(join(root, 'dist/hellcon-local.html')).href;
+    const localReceiver = await page(localUrl);
+    assert.equal(await evaluate(localReceiver, () => document.querySelector('h1')?.textContent), 'HellCon');
+    await click(localReceiver, 'Receive');
+    assert.equal(await evaluate(localReceiver, () => !!document.querySelector('#offer-input')), true);
+    const localSender = await page(localUrl);
+    await connect(localSender, localReceiver, 1024);
+    await click(localReceiver, 'Receive in memory (up to 64 MiB)');
+    await wait(localReceiver, () => !!document.querySelector('a.download'));
+    const data = await evaluate(localReceiver, async () => {
+      const bytes = new Uint8Array(await (await fetch(document.querySelector<HTMLAnchorElement>('a.download')!.href)).arrayBuffer());
+      return { length: bytes.length, valid: bytes.every(byte => byte === 123) };
+    });
+    assert.deepEqual(data, { length: 1024, valid: true });
+    console.log('PASS: standalone HTML opens from file:// and transfers a file between two local copies.');
+  }
   await click(receiver, 'Receive');
   await checkAccessibility(sender, 'Send');
   await checkAccessibility(receiver, 'Receive');

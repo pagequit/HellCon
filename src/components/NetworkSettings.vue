@@ -3,7 +3,7 @@ import type { IceOptions, NetworkSettings } from '../lib/webrtc.ts';
 import { STUN_PROVIDERS } from '../lib/webrtc.ts';
 const settings = defineModel<NetworkSettings>({ required: true });
 defineProps<{ disabled?: boolean; managedCredentials?: IceOptions | null }>();
-const iceEndpoint = import.meta.env.VITE_ICE_ENDPOINT || '';
+const iceEndpoint = location.protocol === 'file:' ? '' : import.meta.env.VITE_ICE_ENDPOINT || '';
 </script>
 
 <template>

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.0.3] - 2026-10-09
+
+### Added
+
+- A downloadable single-file HTML app that can be opened directly from disk,
+  without the website host. Local copies can transfer files through WebRTC.
+- A browser check that transfers a file between two `file://` copies.
+
+### Changed
+
+- Labeled the download "for local use" and documented that peers may still need
+  internet access and reachable STUN or TURN servers.
+- Disabled the host's managed TURN credential endpoint when running from a local
+  file; manual TURN settings remain available.
+
 ## [0.0.2] - 2026-10-09
 
 ### Added

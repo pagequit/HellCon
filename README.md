@@ -1,6 +1,6 @@
 # HellCon
 
-Current version: **0.0.2**. See the [changelog](CHANGELOG.md) for release notes
+Current version: **0.0.3**. See the [changelog](CHANGELOG.md) for release notes
 and compatibility changes.
 
 Browser-to-browser file sharing with Vue 3 and WebRTC. No accounts, signaling
@@ -121,6 +121,25 @@ CSP for this build is `default-src 'self'; script-src 'self'; style-src 'self'
 Vue visibility. Test headers on the actual host; CSP is defense in depth and is
 not a substitute for trusting the host or a portable WebRTC egress filter.
 `robots.txt` and indexing metadata are crawler requests, not access control.
+
+## Download and run locally
+
+Run `bun run build`, then open `dist/hellcon-local.html` directly in a browser.
+This single HTML file includes the app code, styles, and icon. A hosted production
+build also offers **Download app for local use**. Download that file instead of
+using the browser's **Save Page As** command, which may save only the hosted page
+without its required assets. You can share the downloaded HTML file with the
+other participant; both can open it from disk. No web server is needed to load
+the app itself.
+
+The app still needs network access to connect peers on different machines, and
+the selected STUN or TURN servers must be reachable. A `file://` copy cannot use
+the host's managed TURN credential endpoint; enter your own relay details when
+needed. Direct-to-disk receiving depends on browser support and may be unavailable
+from a local file. The in-memory receive option remains available.
+
+To self-host the regular multi-file build, serve the whole `dist/` directory,
+including `assets/`. Serve it over HTTPS for access from other machines.
 
 ## Development
 
