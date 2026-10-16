@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Added streaming downloads for the hosted app using a same-origin service
+  worker, with a 64 GiB cap and bounded buffering. Verified real 120 MiB downloads
+  in Chromium and Brave without the native file picker.
+- Kept `file://` copies independent of hosted helpers; they continue to use the
+  native save picker or the 64 MiB in-memory option.
+- Distinguished handing a file to the browser's download manager from confirming
+  that it was saved to disk. Added worker tests and a real-download browser check.
+
 ## [0.0.3] - 2026-10-09
 
 ### Added
