@@ -5,7 +5,7 @@ import type { FileMetadata, TransferState, FileDestination } from '../lib/transf
 import { computed, onBeforeUnmount, ref } from 'vue';
 import NetworkSettings from './NetworkSettings.vue';
 import { acceptAnswerCode, createAnswerCode, createOfferCode, createPeerConnection, fetchTurnOptions, iceConfiguration, getFingerprints, MAX_SIGNAL_LENGTH, STUN_PROVIDERS } from '../lib/webrtc.ts';
-import { FILE_LIMIT, MEMORY_LIMIT, Transfer, validateMetadata } from '../lib/transfer.ts';
+import { MEMORY_LIMIT, Transfer, validateMetadata } from '../lib/transfer.ts';
 import { ConnectionDiagnostics } from '../lib/connection-diagnostics.ts';
 import { createDownloadDestination, supportsStreamingDownload } from '../lib/download.ts';
 
@@ -103,7 +103,7 @@ function pickFiles(event: Event) {
     : event instanceof DragEvent ? event.dataTransfer?.files[0] : undefined;
   if (!selected) return;
   reset();
-  if (selected.size > FILE_LIMIT) { file.value = null; error.value = 'The maximum file size is 64 GiB.'; return; }
+  if (!Number.isSafeInteger(selected.size) || selected.size < 0) { file.value = null; error.value = 'This file’s size cannot be represented accurately.'; return; }
   file.value = selected;
 }
 function attach(session: Session, channel: RTCDataChannel) {
@@ -254,8 +254,8 @@ async function copy() {
 }
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
-  const index = Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024)));
-  return `${(bytes / 1024 ** index).toFixed(1)} ${['B', 'KiB', 'MiB', 'GiB'][index]}`;
+  const index = Math.min(5, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** index).toFixed(1)} ${['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'][index]}`;
 }
 function selectCode(event: FocusEvent) {
   if (event.target instanceof HTMLTextAreaElement) event.target.select();
@@ -266,7 +266,7 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
 <template>
   <div class="panel">
     <template v-if="sending">
-      <label class="step" for="file-input">Choose one file (up to 64 GiB)</label>
+      <label class="step" for="file-input">Choose one file</label>
       <div class="dropzone" :class="{ dragover }" @dragover.prevent="dragover = true" @dragleave="dragover = false" @drop.prevent="dragover = false; pickFiles($event)">
         <p>Drop a file here or choose one below. Choosing a new file cancels the current connection.</p>
         <input id="file-input" type="file" @change="pickFiles" />
@@ -300,7 +300,7 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
     <div v-if="incoming && step === 'choose-storage'" class="incoming">
       <p>{{ incoming.name }} — {{ formatBytes(incoming.size) }}</p>
       <p class="status">Only accept files you expect. Encryption does not make their contents safe to open.</p>
-      <button v-if="canStreamDownload" class="primary" :disabled="choosing" @click="acceptFile('download')">Receive as download (up to 64 GiB)</button>
+      <button v-if="canStreamDownload" class="primary" :disabled="choosing" @click="acceptFile('download')">Receive as download ({{ formatBytes(incoming.size) }})</button>
       <p v-if="canStreamDownload" class="status">Allow the browser download and keep this page open until the transfer finishes. Check Downloads for the final save result.</p>
       <button v-if="canSaveToDisk" class="primary" :disabled="choosing" @click="acceptFile('disk')">Choose destination & receive to disk</button>
       <button :disabled="choosing || incoming.size > MEMORY_LIMIT" @click="acceptFile('memory')">Receive in memory (up to 64 MiB)</button>

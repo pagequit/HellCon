@@ -7,7 +7,7 @@ self.addEventListener('message', event => {
   const port = event.ports[0];
   if (type !== 'download' || !port || !/^[a-f0-9]{32}$/.test(id) ||
       typeof name !== 'string' || name.length > 255 || /[\r\n/\\]/.test(name) ||
-      !Number.isSafeInteger(size) || size < 0 || size > 64 * 1024 ** 3 ||
+      !Number.isSafeInteger(size) || size < 0 ||
       !(stream instanceof ReadableStream) || downloads.has(id)) return;
   const reader = stream.getReader();
   let controller, finished = false, received = 0;

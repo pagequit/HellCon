@@ -4,7 +4,8 @@ import SendPanel from './components/SendPanel.vue';
 import ReceivePanel from './components/ReceivePanel.vue';
 
 const mode = ref<'send' | 'receive'>('send');
-const canDownloadApp = import.meta.env.PROD && location.protocol !== 'file:';
+const isLocal = location.protocol === 'file:';
+const canDownloadApp = import.meta.env.PROD && !isLocal;
 </script>
 
 <template>
@@ -16,6 +17,8 @@ const canDownloadApp = import.meta.env.PROD && location.protocol !== 'file:';
       Direct WebRTC connections, with an optional relay you explicitly enable.
     </p>
     <a v-if="canDownloadApp" class="app-download" href="./hellcon-local.html" download="HellCon.html">Download app for local use</a>
+
+    <p v-if="canDownloadApp || isLocal" class="status">For large files in the downloaded local version, use desktop Chrome on the receiving machine and choose “Choose destination &amp; receive to disk”.</p>
 
     <div class="tabs" role="group" aria-label="Transfer mode">
       <button :class="{ active: mode === 'send' }" :aria-pressed="mode === 'send'" @click="mode = 'send'">Send</button>

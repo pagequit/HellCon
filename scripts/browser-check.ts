@@ -173,7 +173,7 @@ try {
       await click(receiver, 'Receive');
       await connect(sender, receiver, size);
       assert.equal(await evaluate(receiver, () => typeof window.showSaveFilePicker), 'undefined');
-      await click(receiver, 'Receive as download (up to 64 GiB)');
+      await click(receiver, `Receive as download (${size === 0 ? '0 B' : (size / 1024 ** 2).toFixed(1) + ' MiB'})`);
       await wait(sender, () => window.__hellcon.element('[role=status]').textContent?.includes('confirmed the complete file'));
       assert.match(await evaluate(receiver, () => window.__hellcon.element('[role=status]').textContent), /Check Downloads/);
       const destination = join(downloads, 'browser-test.bin');

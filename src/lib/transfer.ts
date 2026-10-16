@@ -32,16 +32,15 @@ export interface TransferOptions {
 type ControlType = 'ready' | 'meta' | 'accept' | 'ack' | 'end' | 'complete';
 
 export const MEMORY_LIMIT = 64 * 1024 * 1024;
-export const FILE_LIMIT = 64 * 1024 * 1024 * 1024;
 const CONTROL_LIMIT = 2048;
 const WINDOW = MAX_BUFFERED;
 
 export function validateMetadata(meta: unknown): FileMetadata {
   if (!isRecord(meta) || typeof meta.name !== 'string' || !meta.name.length || meta.name.length > 255 ||
       /[\x00-\x1f\x7f/\\\u202a-\u202e\u2066-\u2069]/.test(meta.name) ||
-      typeof meta.size !== 'number' || !Number.isSafeInteger(meta.size) || meta.size < 0 || meta.size > FILE_LIMIT ||
+      typeof meta.size !== 'number' || !Number.isSafeInteger(meta.size) || meta.size < 0 ||
       typeof meta.mime !== 'string' || meta.mime.length > 128 || /[^\x20-\x7e]/.test(meta.mime)) {
-    throw new Error('Invalid file metadata or file exceeds the 64 GiB limit.');
+    throw new Error('Invalid file metadata. File size must be a nonnegative safe integer.');
   }
   return { name: meta.name, size: meta.size, mime: meta.mime };
 }

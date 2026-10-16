@@ -1,6 +1,6 @@
 # HellCon
 
-Current version: **0.0.3**. See the [changelog](CHANGELOG.md) for release notes
+Current version: **0.0.4**. See the [changelog](CHANGELOG.md) for release notes
 and compatibility changes.
 
 Browser-to-browser file sharing with Vue 3 and WebRTC. No accounts, signaling
@@ -23,8 +23,7 @@ explicit opt-in by both people; no relay is configured automatically.
    Compare every byte. Cancel on any mismatch. Both people must explicitly
    confirm before the app sends the filename, size, MIME metadata, or contents.
 4. The receiver sees the filename and size and explicitly accepts the file.
-   On the hosted app (HTTPS or localhost), **Receive as download** streams up to
-   64 GiB into the browser's download manager using a same-origin service worker.
+   On the hosted app (HTTPS or localhost), **Receive as download** shows the incoming file size and streams into the browser's download manager using a same-origin service worker.
    It requires transferable streams and service-worker support; Chromium and
    Brave have been tested with 120 MiB files. Allow the download and keep the
    receiving tab open. File contents are not uploaded to the web host.
@@ -37,7 +36,9 @@ explicit opt-in by both people; no relay is configured automatically.
    after constructing the complete download. A streaming receipt does not prove
    the download manager successfully saved the file: check its final status in
    Downloads. This also does not prove a human saved a memory download, nor that
-   a malicious receiver told the truth. The 64 GiB cap is not a tested size guarantee.
+   a malicious receiver told the truth. Streamed transfers have no app-defined size cap; browser, filesystem, and
+   available storage limits apply. Byte counts must remain safe JavaScript integers
+   (at most 2^53 − 1 bytes). Files above 120 MiB have not been tested end to end.
 
 Cancel, reset, changing the selected file, or switching Send/Receive closes the
 connection and aborts unfinished disk writes. Keep the tab open until receipt is

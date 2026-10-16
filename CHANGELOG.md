@@ -1,14 +1,26 @@
 # Changelog
 
-## Unreleased
+## [0.0.4] - 2026-10-16
+
+### Added
 
 - Added streaming downloads for the hosted app using a same-origin service
-  worker, with a 64 GiB cap and bounded buffering. Verified real 120 MiB downloads
-  in Chromium and Brave without the native file picker.
-- Kept `file://` copies independent of hosted helpers; they continue to use the
-  native save picker or the 64 MiB in-memory option.
-- Distinguished handing a file to the browser's download manager from confirming
-  that it was saved to disk. Added worker tests and a real-download browser check.
+  worker with bounded buffering. Verified real 120 MiB downloads in Chromium
+  and Brave without the native file picker.
+- Worker tests for byte counts, backpressure, cancellation, and single-use URLs,
+  plus a browser check that verifies actual downloaded file contents.
+- Guidance to use desktop Chrome for large files in the downloaded local version.
+
+### Changed
+
+- Removed the app-defined 64 GiB file-size cap for streamed and native disk
+  transfers. Browser, filesystem, available storage, and exact byte-count limits
+  still apply. The 64 MiB in-memory safety cap remains in place.
+- Download receive buttons now show the incoming file size instead of a size cap.
+- Streaming completion reports that bytes were handed to the browser; users
+  should check Downloads for the final save result.
+- Local `file://` copies remain independent of hosted helpers and use the native
+  save picker or the in-memory option. Service-worker downloads are hosted-only.
 
 ## [0.0.3] - 2026-10-09
 
