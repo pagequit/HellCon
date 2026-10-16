@@ -2,7 +2,7 @@
 import { asError } from '../lib/validation.ts';
 import type { Fingerprints, IceOptions, NetworkSettings as NetworkSettingsModel } from '../lib/webrtc.ts';
 import type { FileMetadata, TransferState, FileDestination } from '../lib/transfer.ts';
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import NetworkSettings from './NetworkSettings.vue';
 import { acceptAnswerCode, createAnswerCode, createOfferCode, createPeerConnection, fetchTurnOptions, iceConfiguration, getFingerprints, MAX_SIGNAL_LENGTH, STUN_PROVIDERS } from '../lib/webrtc.ts';
 import { MEMORY_LIMIT, validateMetadata } from '../lib/transfer.ts';
@@ -30,7 +30,7 @@ const outgoing = ref<FileMetadata | null>(null);
 const receiveProgress = ref(0);
 const lastDirection = ref<'send' | 'receive'>('send');
 const history = ref<string[]>([]);
-const emit = defineEmits<{ sessionChange: [active: boolean] }>();
+const emit = defineEmits<{ sessionChange: [active: boolean]; connectedChange: [connected: boolean] }>();
 const inputCode = ref('');
 const outputCode = ref('');
 const step = ref<Step>('idle');
@@ -43,6 +43,15 @@ const incoming = ref<FileMetadata | null>(null);
 const downloadUrl = ref('');
 const downloadName = ref('');
 const connected = ref(false);
+const sendSection = ref<HTMLElement | null>(null);
+const receiveSection = ref<HTMLElement | null>(null);
+watch(connected, value => emit('connectedChange', value));
+function focusDirection(direction: 'send' | 'receive') {
+  const section = direction === 'send' ? sendSection.value : receiveSection.value;
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: 'start', behavior: 'auto' });
+}
+defineExpose({ focusDirection });
 
 const choosing = ref(false);
 const dragover = ref(false);
@@ -324,7 +333,8 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
 
 <template>
   <div class="panel">
-    <template v-if="sending || connected">
+    <section v-if="sending || connected" ref="sendSection" class="transfer-section" tabindex="-1" aria-labelledby="send-heading">
+      <h2 id="send-heading" class="step">Send files</h2>
       <label class="step" for="file-input">{{ connected ? 'Add files to send' : 'Choose files' }}</label>
       <div class="dropzone" :class="{ dragover }" @dragover.prevent="dragover = true" @dragleave="dragover = false" @drop.prevent="dragover = false; pickFiles($event)">
         <p>Choose or drop files. Each direction sends one file at a time; both people can send on this connection.</p>
@@ -334,7 +344,8 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
       <ul v-if="!connected && selectedFiles.length"><li v-for="(item, index) in selectedFiles" :key="index">{{ item.name }} — {{ formatBytes(item.size) }}</li></ul>
       <ul v-if="queuedFiles.length" aria-label="Files waiting to send"><li v-for="item in queuedFiles" :key="item.id">{{ item.file.name }} — {{ formatBytes(item.file.size) }} <button @click="removeQueued(item.id)" :aria-label="'Remove ' + item.file.name">Remove</button></li></ul>
       <p v-if="outgoing" class="status">Sending: {{ outgoing.name }} — {{ stateLabel(sendState) }} ({{ progress }}%)</p>
-    </template>
+      <div v-if="outgoing" class="progress" role="progressbar" :aria-valuenow="progress" aria-valuemin="0" aria-valuemax="100" aria-label="Sending progress"><div :style="{ width: progress + '%' }"></div></div>
+    </section>
     <NetworkSettings v-model="settings" :disabled="busy || connected" :managed-credentials="managedCredentials" />
     <p class="status">Connection codes are not encrypted: they can reveal your IP address and connection details to anyone who sees them. Exchange them privately with your intended peer.</p>
     <template v-if="!sending">
@@ -359,19 +370,24 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
       <p class="status">Compare every byte over an authenticated channel an attacker cannot alter (for example, an in-person comparison). Your fingerprint must match their “Their fingerprint”, and vice versa. If either differs, cancel. Both people must confirm before the filename or contents are sent.</p>
       <button class="primary" :disabled="verified || step === 'done'" @click="verify">{{ verified ? 'Fingerprints confirmed' : 'Both fingerprints match — confirm' }}</button>
     </div>
-    <div v-if="incoming && receiveState === 'choose-storage'" class="incoming">
-      <button :disabled="choosing" @click="declineFile">Decline file</button>
-      <p>{{ incoming.name }} — {{ formatBytes(incoming.size) }}</p>
-      <p class="status">Only accept files you expect. Encryption does not make their contents safe to open.</p>
-      <button v-if="canStreamDownload" class="primary" :disabled="choosing" @click="acceptFile('download')">Receive as download ({{ formatBytes(incoming.size) }})</button>
-      <p v-if="canStreamDownload" class="status">Allow the browser download and keep this page open until the transfer finishes. Check Downloads for the final save result.</p>
-      <button v-if="canSaveToDisk" class="primary" :disabled="choosing" @click="acceptFile('disk')">Choose destination & receive to disk</button>
-      <button :disabled="choosing || incoming.size > MEMORY_LIMIT" @click="acceptFile('memory')">Receive in memory (up to 64 MiB)</button>
-      <p v-if="incoming.size > MEMORY_LIMIT && !canSaveToDisk && !canStreamDownload" class="error">This browser cannot save directly to disk. Use a browser with file-system saving support or send a smaller file.</p>
-    </div>
-    <p v-if="incoming && receiveState !== 'choose-storage'" class="status">Receiving: {{ incoming.name }} — {{ stateLabel(receiveState) }} ({{ receiveProgress }}%)</p>
-    <div v-if="outgoing" class="progress" role="progressbar" :aria-valuenow="progress" aria-valuemin="0" aria-valuemax="100" aria-label="Sending progress"><div :style="{ width: progress + '%' }"></div></div>
-    <div v-if="incoming" class="progress" role="progressbar" :aria-valuenow="receiveProgress" aria-valuemin="0" aria-valuemax="100" aria-label="Receiving progress"><div :style="{ width: receiveProgress + '%' }"></div></div>
+    <section v-if="connected || incoming || downloadUrl" ref="receiveSection" class="transfer-section" tabindex="-1" aria-labelledby="receive-heading">
+      <h2 id="receive-heading" class="step">Receive files</h2>
+      <p v-if="!incoming" class="status">Waiting for your peer to send a file. You can send files yourself using Send above.</p>
+      <div v-if="incoming && receiveState === 'choose-storage'" class="incoming">
+        <button :disabled="choosing" @click="declineFile">Decline file</button>
+        <p>{{ incoming.name }} — {{ formatBytes(incoming.size) }}</p>
+        <p class="status">Only accept files you expect. Encryption does not make their contents safe to open.</p>
+        <button v-if="canStreamDownload" class="primary" :disabled="choosing" @click="acceptFile('download')">Receive as download ({{ formatBytes(incoming.size) }})</button>
+        <p v-if="canStreamDownload" class="status">Allow the browser download and keep this page open until the transfer finishes. Check Downloads for the final save result.</p>
+        <button v-if="canSaveToDisk" class="primary" :disabled="choosing" @click="acceptFile('disk')">Choose destination & receive to disk</button>
+        <button :disabled="choosing || incoming.size > MEMORY_LIMIT" @click="acceptFile('memory')">Receive in memory (up to 64 MiB)</button>
+        <p v-if="incoming.size > MEMORY_LIMIT && !canSaveToDisk && !canStreamDownload" class="error">This browser cannot save directly to disk. Use a browser with file-system saving support or send a smaller file.</p>
+      </div>
+      <p v-if="incoming && receiveState !== 'choose-storage'" class="status">Receiving: {{ incoming.name }} — {{ stateLabel(receiveState) }} ({{ receiveProgress }}%)</p>
+      <div v-if="incoming" class="progress" role="progressbar" :aria-valuenow="receiveProgress" aria-valuemin="0" aria-valuemax="100" aria-label="Receiving progress"><div :style="{ width: receiveProgress + '%' }"></div></div>
+      <div v-if="downloadUrl" class="file-chip"><span>{{ downloadName }}</span><a class="download" :href="downloadUrl" :download="downloadName">Save file</a></div>
+      <p v-if="downloadUrl && receiveState === 'choose-storage'" class="status">Save the previous file before accepting this one. Accepting replaces its memory download.</p>
+    </section>
     <p class="status" role="status">{{ status }}</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <details v-if="diagnosticLines.length">
@@ -380,13 +396,11 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
       <label class="step" for="connection-diagnostics">Diagnostic log (select and copy)</label>
       <textarea id="connection-diagnostics" :value="diagnosticLines.join('\n')" readonly rows="12" @focus="selectCode" />
     </details>
-    <div v-if="downloadUrl" class="file-chip"><span>{{ downloadName }}</span><a class="download" :href="downloadUrl" :download="downloadName">Save file</a></div>
-    <p v-if="downloadUrl && receiveState === 'choose-storage'" class="status">Save the previous file before accepting this one. Accepting replaces its memory download.</p>
     <p v-if="!connected && step === 'done'" class="status">Connection ended. Exchange fresh codes to send more files.</p>
     <p v-if="connected" class="status">Connection verified. Either person can add files. Keep both tabs open.</p>
     <ul v-if="history.length" aria-label="Recent file results"><li v-for="(entry, index) in history" :key="index">{{ entry }}</li></ul>
     <button v-if="connected || busy" @click="disconnect">Disconnect</button>
     <button v-if="step !== 'idle'" @click="reset()">{{ busy ? 'Cancel connection' : 'Reset' }}</button>
-    <p class="status">Send/Receive chooses who starts the connection. Disconnect before changing this setup choice. You can switch to your messenger to copy and paste codes; keep this page open until receipt is confirmed.</p>
+    <p class="status">Before connecting, Send/Receive chooses who starts. Once connected, use either button to jump between sending and receiving without disconnecting. You can switch to your messenger to copy and paste codes; keep this page open until receipt is confirmed.</p>
   </div>
 </template>

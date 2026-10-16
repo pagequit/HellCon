@@ -7,7 +7,8 @@
 - Preserve the previous memory download until the next file is accepted.
 - Add bounded queues (32 files per side), sending in both directions, per-file
   progress and results, queue removal, and incoming-file decline.
-- Add explicit Disconnect; setup roles stay locked while connected. Disconnect
+- Add explicit Disconnect and live Send/Receive navigation. The initial receiver
+  can use Send to add files without reconnecting. Disconnect
   aborts unfinished writes while preserving the last completed memory download.
 - Upgrade connection/session framing to v3 with per-file identifiers. Both peers
   must update; v2 codes are rejected before connection setup.

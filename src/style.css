@@ -291,3 +291,6 @@ p.stun-hint {
 .fp-row code { overflow-wrap: anywhere; line-height: 1.7; font-size: 0.8rem; }
 .file-chip span { overflow-wrap: anywhere; min-width: 0; }
 .incoming { display: flex; flex-direction: column; gap: 0.7rem; overflow-wrap: anywhere; }
+
+.transfer-section { display: flex; flex-direction: column; gap: 0.9rem; scroll-margin-top: 1rem; min-width: 0; }
+.transfer-section:focus-visible { outline: 2px solid var(--accent); outline-offset: 6px; border-radius: 4px; }

@@ -22,8 +22,8 @@ that compatibility path with protocol v3; both peers now need the current build.
 
 ## 2. Multiple files and transfers in either direction — implemented
 
-Session ownership is independent of the initial Send/Receive setup choice. Setup
-tabs stay locked while a session exists. Both people can select or drop multiple
+Session ownership is independent of the initial Send/Receive setup choice. After
+verification, Send/Receive navigates between sections while preserving the session. Both people can select or drop multiple
 files and add more while transferring. Each local queue is capped at 32 including
 its active outgoing file; a rolling list retains the last 50 results.
 

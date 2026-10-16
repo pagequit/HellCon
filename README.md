@@ -52,8 +52,9 @@ disk writes. To cancel an already active transfer, disconnect; cancelling only a
 active file is not supported. Completed memory downloads remain available after
 disconnect. Save a previous memory download before accepting another file;
 acceptance replaces it. **Reset** discards the memory download and returns to
-setup. Send/Receive chooses who starts the connection and is locked during the
-session. Both people can send using the session's file picker.
+setup. Before connecting, Send/Receive chooses who starts the connection. Once
+verified, these controls navigate to the sending and receiving sections without
+reconnecting. The initial receiver can click **Send**, then **Add files to send**.
 
 Keep both tabs open. Switching browser tabs or apps does not explicitly cancel
 the session, although browsers and mobile operating systems can suspend pages.
