@@ -75,7 +75,8 @@ failures; if a configured STUN server is unreachable, try None for a local test.
 
 Expand **Connection diagnostics** to copy the last 80 timed events. The log
 retains local/remote candidate type counts, candidate-pair states, selected
-route types, and ICE check request/response counters after failure. Final stats
+route types, DTLS transport states, and ICE check request/response counters after failure.
+Four snapshots during ICE checking preserve evidence before failed pairs disappear. Final stats
 are requested before closing the peer, with a 300 ms cleanup bound. A `?` means
 the browser did not supply a counter; it does not mean zero. Addresses, raw SDP,
 candidate IDs, credentials, server URLs and filenames are excluded.
