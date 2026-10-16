@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add opt-in hosted device identities and saved contacts, with fresh mutual
+  signatures bound to both connection fingerprints before remembered verification.
+- Add contact removal, identity reset, and password-encrypted backup/restore.
+  Identity-enabled signaling uses v4; temporary v3 sessions remain available.
+
 - Keep verified sessions open for “Send another file”, with separate acceptance
   and storage for each file.
 - Preserve the previous memory download until the next file is accepted.

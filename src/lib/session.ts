@@ -14,6 +14,7 @@ export interface SessionCallbacks {
   onError(error: Error): void;
   onClose(): void;
 }
+export interface SessionAuthentication { sign(): Promise<string>; verify(proof: unknown): Promise<void> }
 interface Active { id: number; transfer: Transfer; meta: FileMetadata }
 
 // One sequential queue per direction. At most two active transfers share the
@@ -30,6 +31,10 @@ export class FileSession {
   private started = false;
   private closed = false;
   private timer: ReturnType<typeof setTimeout>;
+  private authentication?: SessionAuthentication;
+  private proofSent = false;
+  private incomingBytes = 0;
+  private processing = Promise.resolve();
   private readonly dc: TransferChannel;
   private readonly initiator: boolean;
   private readonly callbacks: SessionCallbacks;
@@ -38,17 +43,41 @@ export class FileSession {
     this.nextId = initiator ? 1 : 2;
     dc.binaryType = 'arraybuffer';
     dc.onopen = () => this.ready();
-    dc.onmessage = event => { try { this.message(event.data); } catch (error) { this.fail(error); } };
+    dc.onmessage = event => {
+      if (this.closed) return;
+      const data: unknown = event.data;
+      if (!this.verified) {
+        try {
+          if (typeof data !== 'string' || data.length > 4096 || JSON.parse(data)?.type !== 'ready') throw new Error('File data arrived before verification.');
+        } catch (error) { this.fail(error); return; }
+      }
+      const size = typeof data === 'string' ? data.length * 2 : data instanceof ArrayBuffer ? data.byteLength : 0;
+      this.incomingBytes += size;
+      if (!size || this.incomingBytes > 2 * 1024 * 1024) { this.fail(new Error('Session receive queue exceeded.')); return; }
+      this.processing = this.processing.then(() => this.message(data)).catch(error => this.fail(error)).finally(() => { this.incomingBytes -= size; });
+    };
     dc.onclose = () => this.outgoing || this.incoming ? this.fail(new Error('Connection closed. Unfinished files were cancelled.')) : this.close();
     dc.onerror = () => this.fail(new Error('Connection failed. Exchange fresh codes.'));
     this.timer = setTimeout(() => this.fail(new Error('Verification timed out.')), 5 * 60 * 1000);
   }
   private control(data: object) { this.dc.send(JSON.stringify({ v: 3, ...data })); }
+  authenticate(authentication: SessionAuthentication) {
+    if (this.readySent || this.closed) throw new Error('Identity setup is too late.');
+    this.authentication = authentication;
+  }
   verify() { this.verified = true; this.ready(); }
-  private ready() {
+  private ready() { void this.sendReady().catch(error => this.fail(error)); }
+  private async sendReady() {
     if (this.closed || !this.verified || this.dc.readyState !== 'open') return;
     try {
-      if (!this.readySent) { this.readySent = true; this.control({ type: 'ready' }); }
+      if (!this.readySent) {
+        this.readySent = true;
+        const proof = await this.authentication?.sign();
+        if (this.closed) return;
+        this.control({ type: 'ready', ...(proof ? { proof } : {}) });
+        this.proofSent = true;
+      }
+      if (!this.proofSent) return;
       if (this.peerReady && !this.started) {
         this.started = true; clearTimeout(this.timer); this.callbacks.onReady(); this.pump();
       }
@@ -123,7 +152,7 @@ export class FileSession {
     }) };
     return item;
   }
-  private message(data: unknown) {
+  private async message(data: unknown) {
     if (this.closed) return;
     if (data instanceof ArrayBuffer) {
       if (!this.started || data.byteLength <= 4 || data.byteLength > CHUNK_SIZE + 4) throw new Error('Invalid file packet.');
@@ -134,7 +163,12 @@ export class FileSession {
     if (typeof data !== 'string' || data.length > 4096) throw new Error('Invalid session message.');
     const msg: unknown = JSON.parse(data);
     if (!isRecord(msg) || msg.v !== 3) throw new Error('Unsupported session protocol.');
-    if (msg.type === 'ready' && !this.peerReady) { this.peerReady = true; this.ready(); return; }
+    if (msg.type === 'ready' && !this.peerReady) {
+      if (this.authentication) await this.authentication.verify(msg.proof);
+      else if (msg.proof !== undefined) throw new Error('Unexpected device proof.');
+      if (this.closed) return;
+      this.peerReady = true; this.ready(); return;
+    }
     if (!this.started) throw new Error('File data arrived before verification.');
     if (typeof msg.id !== 'number' || !Number.isInteger(msg.id) || msg.id <= 0 || msg.id > 0xffffffff) throw new Error('Invalid file ID.');
     if (msg.type === 'start') {

@@ -40,7 +40,7 @@ const canDownloadApp = import.meta.env.PROD && !isLocal;
   <footer>
     <p>
       Files travel over encrypted WebRTC data channels (SCTP over DTLS).
-      Verify both full fingerprints before sharing. This requires trusted
+      Compare both full fingerprints on first pairing, or authenticate an expected remembered device. This requires trusted
       browsers, a trusted copy of this app, and an authenticated comparison
       channel. The website host supplies JavaScript that can read your selected
       file; HTTPS protects delivery but cannot protect you from a malicious host.

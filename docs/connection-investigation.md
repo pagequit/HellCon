@@ -98,3 +98,23 @@ and current-without-immediate-cleanup all delivered the fixed probe at roughly
 receiver did not report checking until the delayed answer was applied on the
 sender, unlike the reported physical-device attempt. It does not reproduce that
 attempt or establish that its answer-exchange timing is safe.
+
+## Subsequent successful transfer report
+
+The next supplied receiver/sender logs show a completed transfer. The receiver
+created its answer at 0.1 s, sampled two in-progress pairs with no incoming checks
+or responses through 12.0 s, then connected at 13.3 s. The sender applied the
+answer at 40.3 s on its own clock and connected by 40.4 s. These are independent
+time origins; the initial zero-response samples alone do not establish failure.
+
+Both final snapshots show one selected, nominated, succeeded srflx/UDP to
+srflx/UDP pair, with DTLS connected and no relay candidates. The receiver reports
+download storage and transfer done at 36.9 s; the sender reports awaiting-receipt
+followed by done at 64.0 s. This establishes successful direct connectivity and
+application-level completion for this attempt. The user also confirmed that the downloaded file saved and opened correctly.
+
+The supplied logs do not identify the browser, STUN provider, or whether any
+network/setup settings changed. This success does not identify the cause of the
+earlier failures or demonstrate a connectivity fix in the diagnostic changes.
+The user identified the accompanying console warnings as stale and unrelated;
+they are excluded from this result.
