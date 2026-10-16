@@ -33,7 +33,7 @@ test('signals round-trip but reject legacy, malformed and oversized codes', () =
   assert.throws(() => decodeSignal(btoa(sdp)));
   assert.throws(() => decodeSignal('bad!'));
   assert.throws(() => decodeSignal('a'.repeat(MAX_SIGNAL_LENGTH + 1)));
-  assert.throws(() => decodeSignal(btoa(JSON.stringify({ version: 1, sdp }))));
+  assert.throws(() => decodeSignal(btoa(JSON.stringify({ version: 2, sdp }))));
 });
 
 class Peer extends EventTarget { iceGatheringState: RTCIceGatheringState = 'gathering'; connectionState: RTCPeerConnectionState = 'new'; }

@@ -231,3 +231,48 @@ test('metadata accepts files above 64 GiB while preserving exact byte counts', (
     assert.equal(validateMetadata({ ...meta(), size }).size, size);
   }
 });
+
+test('consecutive files reuse verification, reset counts, and require separate acceptance', async t => {
+  const results: TransferResult[] = [];
+  const { sender, receiver, a, errors } = pair(t, 33, { onComplete: result => results.push(result) });
+  sender.verify(); receiver.verify();
+  await until(() => receiver.state === 'choose-storage'); receiver.accept();
+  await until(() => sender.state === 'done');
+  assert.equal(sender.canSendAnother, true);
+  for (const bytes of [new Uint8Array(0), Uint8Array.of(1, 2, 3)]) {
+    sender.sendAnother(new File([bytes], 'next.bin'));
+    await until(() => receiver.state === 'choose-storage');
+    assert.equal(sender.sent, 0); assert.equal(sender.acked, 0); assert.equal(receiver.received, 0);
+    assert.throws(() => sender.sendAnother(new File([], 'early.bin')), /new connection/);
+    receiver.accept(); await until(() => sender.state === 'done');
+    assert.deepEqual(new Uint8Array(await results.at(-1)!.blob!.arrayBuffer()), bytes);
+  }
+  assert.equal(results.length, 3);
+  assert.equal(a.frames.filter(frame => typeof frame === 'string' && JSON.parse(frame).type === 'ready').length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('legacy readiness retains single-file sender behavior', async t => {
+  const { sender, b } = pair(t, 0);
+  b.onmessage = null;
+  sender.verify(); message(sender, 'ready'); await sender.queue;
+  message(sender, 'accept'); await sender.queue;
+  message(sender, 'complete', { bytes: 0 }); await sender.queue;
+  assert.equal(sender.state, 'done'); assert.equal(sender.closed, true);
+  assert.equal(sender.canSendAnother, false);
+});
+
+test('next disk transfer never reuses or aborts the completed destination', async t => {
+  let writes = 0, closes = 0, aborts = 0;
+  const { sender, receiver } = pair(t, 1);
+  sender.verify(); receiver.verify();
+  await until(() => receiver.state === 'choose-storage');
+  receiver.accept({ async write() { writes++; }, async close() { closes++; }, async abort() { aborts++; } });
+  await until(() => sender.state === 'done');
+  sender.sendAnother(new File([Uint8Array.of(9)], 'next.bin'));
+  await until(() => receiver.state === 'choose-storage');
+  receiver.accept({ async write() { throw new Error('Disk full'); }, async close() { assert.fail('Must not close failed storage'); }, async abort() {} });
+  await until(() => receiver.closed);
+  assert.equal(writes, 1); assert.equal(closes, 1); assert.equal(aborts, 0);
+  assert.notEqual(sender.state, 'done');
+});

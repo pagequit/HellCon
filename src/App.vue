@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import SendPanel from './components/SendPanel.vue';
-import ReceivePanel from './components/ReceivePanel.vue';
+import TransferPanel from './components/TransferPanel.vue';
 
 const mode = ref<'send' | 'receive'>('send');
+const sessionActive = ref(false);
 const isLocal = location.protocol === 'file:';
 const canDownloadApp = import.meta.env.PROD && !isLocal;
 </script>
@@ -21,12 +21,11 @@ const canDownloadApp = import.meta.env.PROD && !isLocal;
     <p v-if="canDownloadApp || isLocal" class="status">For large files in the downloaded local version, use desktop Chrome on the receiving machine and choose “Choose destination &amp; receive to disk”.</p>
 
     <div class="tabs" role="group" aria-label="Transfer mode">
-      <button :class="{ active: mode === 'send' }" :aria-pressed="mode === 'send'" @click="mode = 'send'">Send</button>
-      <button :class="{ active: mode === 'receive' }" :aria-pressed="mode === 'receive'" @click="mode = 'receive'">Receive</button>
+      <button :disabled="sessionActive" :class="{ active: mode === 'send' }" :aria-pressed="mode === 'send'" @click="mode = 'send'">Send</button>
+      <button :disabled="sessionActive" :class="{ active: mode === 'receive' }" :aria-pressed="mode === 'receive'" @click="mode = 'receive'">Receive</button>
     </div>
 
-    <SendPanel v-if="mode === 'send'" />
-    <ReceivePanel v-else />
+    <TransferPanel :key="mode" :sending="mode === 'send'" @session-change="sessionActive = $event" />
   </main>
 
   <footer>

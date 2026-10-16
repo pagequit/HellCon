@@ -53,6 +53,7 @@ try {
   if(bytes.length!==2*1024*1024+7||!bytes.every(b=>b===123))throw new Error('File content mismatch');
  }else{
   await stage('waiting for receipt');await wait(()=>element('[role=status]').textContent?.includes('confirmed the complete file'));
+  click('Disconnect');
  }
  await post(role+'Result',{ok:true});
 }catch(error){
