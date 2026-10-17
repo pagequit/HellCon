@@ -1,12 +1,18 @@
 # Changelog
 
-## Unreleased
+## [0.0.5] - Draft (unreleased)
 
+### Added
+
+- Add a messenger-style workspace with a connections sidebar, editable slot
+  names, session status, and a persistent activity timeline per connection.
+- Preserve live sessions and file selections while switching slots. Save names,
+  paired-device associations, and the last 50 transfer results locally; keep
+  manual reconnection with fresh codes. Add collapsible mobile navigation.
 - Add opt-in hosted device identities and saved contacts, with fresh mutual
   signatures bound to both connection fingerprints before remembered verification.
-- Add contact removal, identity reset, and password-encrypted backup/restore.
+- Add contact removal and identity reset.
   Identity-enabled signaling uses v4; temporary v3 sessions remain available.
-
 - Keep verified sessions open for “Send another file”, with separate acceptance
   and storage for each file.
 - Preserve the previous memory download until the next file is accepted.
@@ -15,9 +21,19 @@
 - Add explicit Disconnect and live Send/Receive navigation. The initial receiver
   can use Send to add files without reconnecting. Disconnect
   aborts unfinished writes while preserving the last completed memory download.
+- Document the hosted-first, serverless UX roadmap.
+
+### Changed
+
 - Upgrade connection/session framing to v3 with per-file identifiers. Both peers
   must update; v2 codes are rejected before connection setup.
-- Document the hosted-first, serverless UX roadmap.
+- New device identity private keys are non-extractable.
+
+### Removed
+
+- The downloadable single-file HTML app (`hellcon-local.html`), its
+  **Download app for local use** link, and `file://` support. Serve the `dist/`
+  build over HTTPS or open it on localhost instead.
 
 ## [0.0.4] - 2026-10-16
 

@@ -1,7 +1,7 @@
 {
   "name": "hellcon",
   "private": true,
-  "version": "0.0.4",
+  "version": "0.0.5",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "turn:up": "docker compose --env-file .env.development up -d",
     "turn:down": "docker compose --env-file .env.development down",
     "test:turn": "node scripts/browser-check.ts --turn",
-    "build": "vue-tsc --noEmit && vite build && node scripts/build-local.ts",
+    "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "node --test tests/*.test.ts",
     "test:browser": "node scripts/browser-check.ts",

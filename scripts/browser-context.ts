@@ -12,7 +12,11 @@ export function installBrowserContext() {
     aborted: false,
     releaseWrite: undefined as (() => void) | undefined,
     click(label: string) {
-      const button = [...document.querySelectorAll('button')].find(button => button.textContent?.trim() === label);
+      const button = [...document.querySelectorAll('button')].find(button => {
+        const content = button.cloneNode(true) as HTMLButtonElement;
+        content.querySelectorAll('[aria-hidden="true"]').forEach(item => item.remove());
+        return button.getAttribute('aria-label') === label || content.textContent?.trim() === label;
+      });
       if (!button || button.disabled) throw new Error(`Unavailable button: ${label}`);
       button.click();
     },
