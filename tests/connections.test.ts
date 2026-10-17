@@ -7,8 +7,12 @@ test('renaming and pairing preserve a slot identity and its activity', () => {
   const activity: ConnectionActivity = { id: 'transfer', time: 1, direction: 'send', name: 'example.txt', size: 123, result: 'complete' };
   const withHistory = updateConnection(initial, { activity });
   const renamed = updateConnection(withHistory, { name: '  Work laptop  ' });
-  const paired = updateConnection(renamed, { peerKey: '04' + 'a'.repeat(128) });
+  const remembering = updateConnection(renamed, { rememberDevice: true });
+  const paired = updateConnection(remembering, { peerKey: '04' + 'a'.repeat(128) });
   assert.equal(initial.name, 'Con 2');
+  assert.equal(initial.rememberDevice, false);
+  assert.equal(paired.rememberDevice, true);
+  assert.equal(updateConnection(paired, { peerKey: '' }).rememberDevice, true, 'Forgetting a device keeps the opt-in');
   assert.equal(paired.id, initial.id);
   assert.equal(paired.name, 'Work laptop');
   assert.deepEqual(paired.history, [activity]);

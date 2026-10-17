@@ -14,13 +14,13 @@ The sidebar holds your connections, starting with **Con 1**. Use **Add connectio
 for another empty slot. Edit the name directly in the header; it saves when you
 leave the field or press Enter. Empty names revert to the previous name.
 Use **Remove** beside the name to open a confirmation dialog. Confirming removal
-ends that slot's sessions in open tabs; downloaded files and saved device identities
-remain. Removing the last slot leaves a fresh **Con 1**.
+ends that slot's sessions in open tabs and forgets its remembered device;
+downloaded files and your device identity remain. Removing the last slot leaves a fresh **Con 1**.
 Each slot has its own setup, live session, and activity timeline. Switching slots
 keeps active transfers and selected files alive while this tab stays open.
 On small screens, **Show connections** opens the sidebar.
 
-Connection names, associated remembered devices, and the last 50 transfer results
+Connection names, remembered devices, and the last 50 transfer results
 per slot are saved in this browser. History includes filenames, sizes, directions,
 times, and completion/decline/interruption results. It does not save file contents,
 connection codes, or relay credentials. **Reset** clears the current session but
@@ -28,10 +28,12 @@ keeps the slot and history. Closing or reloading the page ends live sessions and
 discards selected files; reconnect by exchanging fresh codes. The sidebar reports
 this tab's session status, not remote device presence.
 
-Remembering a verified device associates it with the current slot. On returning,
-that device is preselected if it is still trusted; enable your identity before
-exchanging fresh codes to use remembered verification. Existing saved contacts
-remain available in **Remembered devices**. Clearing site data removes saved
+Each slot can remember one device. Under **Remembered device**, create the
+browser's device identity once, then opt each slot in. After the first manual
+fingerprint comparison, **Remember this device for …** (ticked by default) pairs
+the verified peer with that slot; later sessions on it authenticate the peer
+automatically. The slot name is the device's name. **Forget device** unpairs it.
+The same device may be paired with several slots. Clearing site data removes saved
 connections and trust. Storage failures are shown explicitly; temporary sessions
 remain available. Up to 100 connection slots are supported.
 
@@ -124,23 +126,24 @@ TURN credentials or public STUN service are required.
 
 ## Remembered devices
 
-On the hosted app, expand **Remembered devices** and choose **Create device
-identity** on both browsers. Enable **Use my device identity for this connection**,
-exchange codes, and compare both full fingerprints for the first pairing. Once
-connected, give the peer a local nickname and choose **Remember device**.
+On the hosted app, expand **Remembered device** and choose **Create device
+identity** on both browsers; this also enables **Use my device identity on this
+connection** for the current slot. Exchange codes and compare both full
+fingerprints for the first pairing. Leave **Remember this device for …** ticked
+before confirming, and the verified peer is paired with this connection.
 
-For later connections, enable your identity and select the **Expected device**
-on each side before exchanging fresh codes. HellCon checks fresh signed proofs
-bound to both device keys and both connection fingerprints. A matching saved key
-can replace manual fingerprint comparison; file acceptance is still required.
-A changed or missing identity requires manual comparison and never overwrites a
-saved contact. Nicknames stay local. Public identities in codes can link sessions.
+Later sessions on that connection need no extra steps: HellCon checks fresh
+signed proofs bound to both device keys and both connection fingerprints. A
+matching paired key replaces manual fingerprint comparison; file acceptance is
+still required. A changed or missing identity requires manual comparison and
+only replaces the paired device if you tick **Replace the paired device**.
+Connection names stay local. Public identities in codes can link sessions.
 
-Use **Forget** to remove a contact, or explicitly delete your identity and contacts.
+Use **Forget device** to unpair a connection, or explicitly delete your identity.
 Clearing site data loses saved trust and requires pairing again. Browser-stored
 keys remain usable by trusted app code and are not protection against a malicious
-host. Identity use defaults off after reload. Storage failure leaves temporary
-connections available.
+host. Each connection keeps its own opt-in; new connections start without it.
+Storage failure leaves temporary connections available.
 
 Identity-enabled codes use signaling version **4** and require the new build.
 Temporary codes retain version **3**. If only one peer enables identity, the

@@ -25,6 +25,11 @@
 
 ### Changed
 
+- Each connection now remembers its own device instead of picking from a global
+  contact list. Opt in per connection; after manual fingerprint comparison,
+  “Remember this device for …” (ticked by default) pairs the verified peer.
+  A changed key is only replaced on explicit choice. Saved contacts are no
+  longer read.
 - Upgrade connection/session framing to v3 with per-file identifiers. Both peers
   must update; v2 codes are rejected before connection setup.
 - New device identity private keys are non-extractable.
