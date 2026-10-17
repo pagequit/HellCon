@@ -33,6 +33,10 @@
 - Upgrade connection/session framing to v3 with per-file identifiers. Both peers
   must update; v2 codes are rejected before connection setup.
 - New device identity private keys are non-extractable.
+- Replace the receive-storage choice with a single **Accept file** button that
+  treats every file size the same: stream to Downloads where supported, else
+  use the native save picker, else buffer up to 64 MiB in memory and hand it
+  to Downloads automatically on completion.
 
 ### Removed
 
