@@ -95,6 +95,12 @@ tracker signaling requires no Nostr-style Schnorr signature library. Preserve
 HellCon's P-256 identity proofs; tracker peer IDs are routing identifiers only.
 Server-side dependencies are maintained separately from the browser bundle.
 
+Keep the encrypted signaling exchange independent of the WebSocket transport.
+The [peer mesh idea](ux-roadmap.md#later-peer-mesh-exploratory-unscheduled) may
+later let an open, verified peer forward the same sealed exchange over a data
+channel, leaving the tracker as a fallback. That idea is unscheduled and not part
+of this plan.
+
 ## Discovery and encrypted signaling
 
 Derive a 20-byte discovery identifier from the pairing secret with a dedicated
