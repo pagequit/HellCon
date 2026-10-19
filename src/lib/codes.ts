@@ -7,6 +7,8 @@ import { MAX_SIGNAL_LENGTH, validateDescription, type IceOptions } from './webrt
 // Codes carry connection details, not secrets; fingerprints authenticate peers.
 export const CODE_PREFIX = 'HC1.';
 export const MAX_CODE_LENGTH = MAX_SIGNAL_LENGTH;
+// Pasted text may be a full link around the code.
+export const MAX_INPUT_LENGTH = MAX_CODE_LENGTH * 2;
 const MAX_PAYLOAD = MAX_SIGNAL_LENGTH + 1024;
 const INVALID = 'Invalid connection code. Paste the complete code or link.';
 
@@ -72,7 +74,7 @@ export async function encodeCode({ type, ref, sdp, identity }: Signal) {
 }
 
 export async function decodeCode(text: unknown, { type, ref, ...options }: DecodeOptions = {}): Promise<Signal> {
-  if (typeof text !== 'string' || text.length > MAX_CODE_LENGTH * 2) throw new Error('Connection code is too large.');
+  if (typeof text !== 'string' || text.length > MAX_INPUT_LENGTH) throw new Error('Connection code is too large.');
   const code = codeFromText(text);
   if (code.length > MAX_CODE_LENGTH) throw new Error('Connection code is too large.');
   if (!code.startsWith(CODE_PREFIX)) {

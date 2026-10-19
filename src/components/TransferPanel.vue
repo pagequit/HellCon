@@ -6,7 +6,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import DeviceSettings from './DeviceSettings.vue';
 import { hello, signIdentity, verifyIdentity, type IdentityState, type IdentityHello, type IdentityContext } from '../lib/identity.ts';
 import NetworkSettings from './NetworkSettings.vue';
-import { acceptAnswerCode, createAnswerCode, createOfferCode, createPeerConnection, fetchTurnOptions, iceConfiguration, getFingerprints, decodeSignal, signalIdentity, MAX_SIGNAL_LENGTH, STUN_PROVIDERS } from '../lib/webrtc.ts';
+import { acceptAnswer, createAnswer, createOffer, createPeerConnection, fetchTurnOptions, iceConfiguration, getFingerprints, STUN_PROVIDERS } from '../lib/webrtc.ts';
+import { createRef, decodeCode, encodeCode, MAX_INPUT_LENGTH } from '../lib/codes.ts';
 import { MEMORY_LIMIT, validateMetadata } from '../lib/transfer.ts';
 import { FileSession, QUEUE_LIMIT, type QueueItem } from '../lib/session.ts';
 import { ConnectionDiagnostics } from '../lib/connection-diagnostics.ts';
@@ -25,6 +26,8 @@ interface Session {
   identityContext?: IdentityContext;
   identity?: IdentityState['identity'];
   expected?: string;
+  // Shared by this session's offer and answer codes.
+  ref?: string;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -289,10 +292,14 @@ async function createCode() {
     if (active !== session) return;
     session.pc.setConfiguration(iceConfiguration(configured));
     managedCredentials.value = session.options.allowTurn && session.options.managedTurn ? configured : null;
-    if (!props.sending) { decodeSignal(pasted, session.options); session.remoteHello = signalIdentity(pasted); }
-    const options = { ...session.options, signal: session.controller.signal, identity: session.localHello };
+    const offer = props.sending ? null : await decodeCode(pasted, { type: 'offer', allowTurn: session.options.allowTurn });
+    if (active !== session) return;
+    session.ref = offer ? offer.ref : createRef(); session.remoteHello = offer?.identity;
+    const options = { ...session.options, signal: session.controller.signal };
     if (props.sending) attach(session, session.pc.createDataChannel('hellcon-v3'));
-    const code = props.sending ? await createOfferCode(session.pc, options) : await createAnswerCode(session.pc, pasted, options);
+    const sdp = offer ? await createAnswer(session.pc, offer.sdp, options) : await createOffer(session.pc, options);
+    if (active !== session) return;
+    const code = await encodeCode({ type: props.sending ? 'offer' : 'answer', ref: session.ref, sdp, identity: session.localHello });
     if (active !== session) return;
     outputCode.value = code;
     session.diagnostics.record(props.sending ? 'offer ready' : 'answer ready');
@@ -311,9 +318,10 @@ async function useAnswer() {
   error.value = '';
   step.value = 'verification';
   try {
-    decodeSignal(inputCode.value, session.options);
-    session.remoteHello = signalIdentity(inputCode.value);
-    await acceptAnswerCode(session.pc, inputCode.value, session.options);
+    const answer = await decodeCode(inputCode.value, { type: 'answer', ref: session.ref, allowTurn: session.options.allowTurn });
+    if (active !== session) return;
+    session.remoteHello = answer.identity;
+    await acceptAnswer(session.pc, answer.sdp, session.options);
     if (active !== session) return;
     session.diagnostics.record('answer applied');
     session.diagnostics.descriptions();
@@ -439,7 +447,7 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
     <p v-if="!connected" class="status">Exchange codes privately. They contain your IP address and connection details.</p>
     <template v-if="!sending">
       <label class="step" for="offer-input">Paste the sender’s connection code</label>
-      <textarea id="offer-input" v-model="inputCode" :maxlength="MAX_SIGNAL_LENGTH" :disabled="busy" />
+      <textarea id="offer-input" v-model="inputCode" :maxlength="MAX_INPUT_LENGTH" :disabled="busy" />
     </template>
     <button class="primary" :disabled="busy || connected || (sending ? !file : !inputCode.trim())" @click="createCode">{{ sending ? 'Create code' : 'Accept & create answer' }}</button>
     <template v-if="outputCode">
@@ -449,7 +457,7 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
     </template>
     <template v-if="sending && outputCode">
       <label class="step" for="answer-input">Paste the receiver’s answer</label>
-      <textarea id="answer-input" v-model="inputCode" :maxlength="MAX_SIGNAL_LENGTH" :disabled="step !== 'offer-ready'" />
+      <textarea id="answer-input" v-model="inputCode" :maxlength="MAX_INPUT_LENGTH" :disabled="step !== 'offer-ready'" />
       <button class="primary" :disabled="step !== 'offer-ready' || !inputCode.trim()" @click="useAnswer">Connect</button>
     </template>
     <p v-if="identityStatus" class="status" role="status">{{ identityStatus }}</p>

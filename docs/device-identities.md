@@ -7,9 +7,10 @@ independent cryptographic audit.
 
 ## Authentication transcript
 
-A device has an ECDSA P-256 key pair. An identity-enabled connection code uses
-signaling envelope version 4 with a public key (65-byte uncompressed point,
-lowercase hex) and a fresh 32-byte cryptographically random nonce. Both local
+A device has an ECDSA P-256 key pair. An identity-enabled connection code
+(see `src/lib/codes.ts` for the `HC1.` encoding) uses signaling envelope
+version 4 with a public key (65-byte uncompressed point, lowercase hex) and a
+fresh 32-byte cryptographically random nonce. Both local
 and remote SDP fingerprints continue to be validated as full SHA-256 values.
 Temporary codes use version 3. Old builds reject version 4 before connecting.
 Current builds accept both; if either participant uses a temporary identity,

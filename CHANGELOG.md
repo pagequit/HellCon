@@ -32,6 +32,12 @@
   longer read.
 - Upgrade connection/session framing to v3 with per-file identifiers. Both peers
   must update; v2 codes are rejected before connection setup.
+- Connection codes are compressed to roughly half their length (`HC1.` plus
+  Base64url of deflated JSON). Each code states whether it is an offer or an
+  answer and carries a reference shared by both, so a pasted offer in the
+  answer field, or an answer to a different code, is rejected with a clear
+  message while the live offer stays valid. Codes may be pasted as part of a
+  link. Earlier 0.0.5 drafts' codes are rejected.
 - New device identity private keys are non-extractable.
 - Replace the receive-storage choice with a single **Accept file** button that
   treats every file size the same: stream to Downloads where supported, else
