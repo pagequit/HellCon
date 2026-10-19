@@ -12,6 +12,7 @@ import { asError } from './lib/validation.ts';
 const props = defineProps<{ initialCode?: string }>();
 
 const logoUrl = `${import.meta.env.BASE_URL}HellNet_alt.png`;
+const giteaIconUrl = `${import.meta.env.BASE_URL}gitea.svg`;
 const connections = ref<SavedConnection[]>([]), selected = ref('');
 const states = ref<Record<string, 'ready' | 'connecting' | 'connected'>>({});
 const current = computed(() => connections.value.find(item => item.id === selected.value));
@@ -157,6 +158,10 @@ async function remove() {
           <p>Trust your browser and the app’s host: its code can read selected files and use your device identity. HTTPS protects delivery. A TURN relay is used only after opt-in.</p>
           <p>Clearing site data removes saved connections, identities, and history.</p>
         </details>
+        <a class="source-link" href="https://gitea.pagequit.net/Schluffe/HellCon" target="_blank" rel="noopener noreferrer" aria-label="View HellCon source code on Gitea">
+          <img :src="giteaIconUrl" width="20" height="20" alt="" />
+          <span>Source code</span>
+        </a>
       </footer>
     </aside>
     <main id="main-content" class="main-pane" tabindex="-1">

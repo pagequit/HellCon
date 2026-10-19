@@ -297,6 +297,10 @@ p.stun-hint {
 .sidebar-footer { margin-top: auto; padding: var(--space-xl) 0.65rem 0.25rem; color: var(--muted); font-size: 0.72rem; line-height: 1.65; }
 .sidebar-tag { font-weight: 600; color: var(--text); }
 .sidebar-footer p { margin: 0.5rem 0 1rem; }
+.source-link { display: inline-flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; color: var(--muted); text-decoration: none; }
+.source-link:hover { color: var(--text); }
+.source-link img { filter: grayscale(1); opacity: 0.6; }
+.source-link:hover img { opacity: 0.9; }
 summary { cursor: pointer; color: var(--muted); font-size: 0.83rem; padding: 0.4rem 0; }
 summary:hover { color: var(--text); }
 summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }

@@ -27,7 +27,7 @@ const server = createServer(async (req, res) => {
     const base = join(root, 'dist');
     const path = resolve(base, '.' + (pathname === '/' ? '/index.html' : pathname));
     if (!path.startsWith(base + '/')) throw new Error('Invalid path');
-    const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png' };
+    const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.png': 'image/png', '.svg': 'image/svg+xml' };
     res.setHeader('Content-Type', types[extname(path)] || 'application/octet-stream');
     res.end(await readFile(path));
   } catch { res.statusCode = 404; res.end(); }
