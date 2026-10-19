@@ -90,6 +90,8 @@ independent cryptographic audit.
 
 ## 4. Shareable invitations
 
+Detailed in [the invitation plan](invitations.md).
+
 For HTTPS, encode fresh offers in URL fragments with an explicit Share/Copy link
 action and an import preview. Keep connection details out of query strings and
 server paths. Fragments still expose their contents to link recipients and any
