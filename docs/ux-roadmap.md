@@ -12,17 +12,15 @@ feature is planned, not implemented; the sections below describe current behavio
 
 The app title and connection list live in a sidebar. The first slot is **Con 1**;
 users add subsequent slots explicitly and can rename them. Selecting a slot opens
-its setup, transfer controls, and persistent activity timeline. Cached workspaces
+its setup and transfer controls. Cached workspaces
 keep live sessions and file selections intact while navigating between slots.
 The sidebar collapses on mobile; network configuration is expandable.
 
-IndexedDB stores slot names, paired devices, and up to 50 transfer
-results per slot. Each result includes its direction, filename, size, timestamp,
-and completion/decline/interruption status. File contents and connection codes
-are never stored. Slot mutations are transactional and other tabs refresh their
-lists after changes. Storage failures show an explicit warning.
+IndexedDB stores slot names and paired devices. Transfer history, file contents,
+and connection codes are not stored. Slot mutations are transactional, and other
+tabs refresh their lists after changes. Storage failures show an explicit warning.
 
-Disconnect and Reset retain history. Reloading ends live sessions and requires
+Disconnect and Reset keep the slot. Reloading ends live sessions and requires
 fresh codes; a slot's paired device is authenticated by fresh signed proofs, and
 setup re-reads it from storage so a device forgotten elsewhere is not trusted.
 
@@ -46,7 +44,7 @@ that compatibility path with protocol v3; both peers now need the current build.
 Session ownership is independent of the initial Send/Receive setup choice. After
 verification, Send/Receive navigates between sections while preserving the session. Both people can select or drop multiple
 files and add more while transferring. Each local queue is capped at 32 including
-its active outgoing file; a rolling list retains the last 50 results.
+its active outgoing file.
 
 The arbitration decision is one sequential queue per direction, permitting two
 active files total. Simultaneous offers therefore never compete for one global

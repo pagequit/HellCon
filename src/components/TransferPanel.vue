@@ -13,7 +13,7 @@ import { MEMORY_LIMIT, validateMetadata } from '../lib/transfer.ts';
 import { FileSession, QUEUE_LIMIT, type QueueItem } from '../lib/session.ts';
 import { ConnectionDiagnostics } from '../lib/connection-diagnostics.ts';
 import { createDownloadDestination, supportsStreamingDownload } from '../lib/download.ts';
-import type { ConnectionActivity, ConnectionUpdate, SavedConnection } from '../lib/connections.ts';
+import type { ConnectionUpdate, SavedConnection } from '../lib/connections.ts';
 
 type Step = 'session-ready' | 'idle' | 'gathering' | 'offer-ready' | 'answer-ready' | TransferState;
 interface Session {
@@ -48,7 +48,7 @@ const receiveState = ref<TransferState | null>(null);
 const outgoing = ref<FileMetadata | null>(null);
 const receiveProgress = ref(0);
 const lastDirection = ref<'send' | 'receive'>('send');
-const emit = defineEmits<{ sessionChange: [active: boolean]; connectedChange: [connected: boolean]; activity: [item: ConnectionActivity]; update: [change: ConnectionUpdate] }>();
+const emit = defineEmits<{ sessionChange: [active: boolean]; connectedChange: [connected: boolean]; update: [change: ConnectionUpdate] }>();
 const inputCode = ref('');
 const outputCode = ref('');
 const step = ref<Step>('idle');
@@ -132,8 +132,8 @@ function saveDownload() {
 function dispose() {
   const old = active;
   if (old) {
-    if (outgoing.value && sendState.value && !['done', 'closed'].includes(sendState.value)) { remember('send', outgoing.value, 'interrupted'); sendState.value = 'closed'; }
-    if (incoming.value && receiveState.value && !['done', 'closed'].includes(receiveState.value)) { remember('receive', incoming.value, 'interrupted'); receiveState.value = 'closed'; }
+    if (outgoing.value && sendState.value && !['done', 'closed'].includes(sendState.value)) sendState.value = 'closed';
+    if (incoming.value && receiveState.value && !['done', 'closed'].includes(receiveState.value)) receiveState.value = 'closed';
   }
   active = null; connected.value = false; queuedFiles.value = []; emit('sessionChange', false);
   managedCredentials.value = null; settings.value.allowTurn = false;
@@ -191,9 +191,6 @@ function pickFiles(event: Event) {
   if (event.target instanceof HTMLInputElement) event.target.value = '';
 }
 function removeQueued(id: number) { active?.transfer?.remove(id); }
-function remember(direction: ConnectionActivity['direction'], meta: FileMetadata, result: ConnectionActivity['result']) {
-  emit('activity', { id: crypto.randomUUID(), time: Date.now(), direction, name: meta.name, size: meta.size, result });
-}
 function disconnect() {
   dispose(); step.value = 'closed';
   if (sendState.value && sendState.value !== 'done') sendState.value = 'closed';
@@ -234,14 +231,12 @@ function attach(session: Session, channel: RTCDataChannel) {
     onComplete: (direction, { blob, meta }) => {
       if (active !== session) return;
       if (direction === 'send') progress.value = 100; else receiveProgress.value = 100;
-      remember(direction, meta, 'complete');
       void session.diagnostics.capture();
       if (blob) { revokeDownload(); downloadUrl.value = URL.createObjectURL(blob); downloadName.value = meta.name; saveDownload(); }
     },
-    onDecline: (direction, meta) => {
+    onDecline: direction => {
       if (active !== session) return;
       if (direction === 'send') sendState.value = null; else { receiveState.value = null; incoming.value = null; }
-      remember(direction, meta, 'declined');
       if (lastDirection.value === direction) {
         const other = direction === 'send' ? receiveState.value : sendState.value;
         step.value = other && other !== 'done' ? other : 'session-ready';

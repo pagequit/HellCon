@@ -1,15 +1,6 @@
 import { isRecord } from './validation.ts';
 
 export const CONNECTION_LIMIT = 100;
-export const HISTORY_LIMIT = 50;
-export interface ConnectionActivity {
-  id: string;
-  time: number;
-  direction: 'send' | 'receive';
-  name: string;
-  size: number;
-  result: 'complete' | 'declined' | 'interrupted';
-}
 export interface SavedConnection {
   id: string;
   number: number;
@@ -18,9 +9,8 @@ export interface SavedConnection {
   peerKey: string;
   // Per-connection opt-in to include this browser's identity in codes.
   rememberDevice: boolean;
-  history: ConnectionActivity[];
 }
-export type ConnectionUpdate = { name: string } | { peerKey: string } | { rememberDevice: boolean } | { activity: ConnectionActivity };
+export type ConnectionUpdate = { name: string } | { peerKey: string } | { rememberDevice: boolean };
 export function connectionName(value: string) {
   const name = value.trim();
   if (!name || name.length > 80) throw new Error('Use a connection name between 1 and 80 characters.');
@@ -33,26 +23,15 @@ export function updateConnection(current: SavedConnection, update: ConnectionUpd
     return { ...current, peerKey: update.peerKey };
   }
   if ('rememberDevice' in update) return { ...current, rememberDevice: update.rememberDevice === true };
-  const item = update.activity;
-  if (typeof item.id !== 'string' || !item.id || !Number.isSafeInteger(item.time) || item.time < 0 || item.time > 8640000000000000 ||
-      typeof item.name !== 'string' || !item.name || item.name.length > 255 ||
-      !Number.isSafeInteger(item.size) || item.size < 0 || !['send', 'receive'].includes(item.direction) ||
-      !['complete', 'declined', 'interrupted'].includes(item.result)) throw new Error('Invalid connection activity.');
-  return { ...current, history: [...current.history.filter(previous => previous.id !== item.id), item].sort((a, b) => a.time - b.time).slice(-HISTORY_LIMIT) };
+  throw new Error('Invalid connection update.');
 }
 export function emptyConnection(number = 1): SavedConnection {
-  return { id: crypto.randomUUID(), number, name: `Con ${number}`, peerKey: '', rememberDevice: false, history: [] };
+  return { id: crypto.randomUUID(), number, name: `Con ${number}`, peerKey: '', rememberDevice: false };
 }
 function validateConnection(value: unknown): SavedConnection {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id || !Number.isSafeInteger(value.number) || (value.number as number) < 1 ||
-      typeof value.name !== 'string' || typeof value.peerKey !== 'string' || !Array.isArray(value.history) || value.history.length > HISTORY_LIMIT) throw new Error('Saved connections are unreadable.');
-  let record: SavedConnection = { id: value.id, number: value.number as number, name: connectionName(value.name), peerKey: '', rememberDevice: value.rememberDevice === true, history: [] };
-  record = updateConnection(record, { peerKey: value.peerKey });
-  for (const item of value.history) {
-    if (!isRecord(item)) throw new Error('Saved activity is unreadable.');
-    record = updateConnection(record, { activity: item as unknown as ConnectionActivity });
-  }
-  return record;
+      typeof value.name !== 'string' || typeof value.peerKey !== 'string') throw new Error('Saved connections are unreadable.');
+  return updateConnection({ id: value.id, number: value.number as number, name: connectionName(value.name), peerKey: '', rememberDevice: value.rememberDevice === true }, { peerKey: value.peerKey });
 }
 async function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {
@@ -63,8 +42,8 @@ async function database() {
     request.onblocked = () => reject(new Error('Close other HellCon tabs to open connection storage.'));
   });
 }
-// Read and write within one transaction so other tabs cannot overwrite a rename,
-// paired device, or history entry with a stale copy of the entire record.
+// Read and write within one transaction so other tabs cannot overwrite a rename
+// or paired device with a stale copy of the entire record.
 async function change(action: (records: SavedConnection[], store: IDBObjectStore) => void) {
   const db = await database();
   try {
@@ -74,7 +53,12 @@ async function change(action: (records: SavedConnection[], store: IDBObjectStore
       const read = store.getAll();
       read.onsuccess = () => {
         try {
-          records = read.result.map(validateConnection).sort((a, b) => a.number - b.number);
+          records = read.result.map((raw: unknown) => {
+            const record = validateConnection(raw);
+            // Pre-release 0.0.5 builds saved filenames here. Remove them on the first load.
+            if (isRecord(raw) && 'history' in raw) store.put(record);
+            return record;
+          }).sort((a, b) => a.number - b.number);
           action(records, store);
         } catch (error) { failure = error; tx.abort(); }
       };

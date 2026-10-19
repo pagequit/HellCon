@@ -4,39 +4,34 @@
 
 ### Added
 
-- Add a messenger-style workspace with a connections sidebar, editable slot
-  names, session status, and a persistent activity timeline per connection.
-- Preserve live sessions and file selections while switching slots. Save names,
-  paired-device associations, and the last 50 transfer results locally; keep
-  manual reconnection with fresh codes. Add collapsible mobile navigation.
-- Add opt-in hosted device identities and saved contacts, with fresh mutual
-  signatures bound to both connection fingerprints before remembered verification.
-- Add contact removal and identity reset.
+- A connections sidebar with up to 100 named slots. Each row shows its session
+  status and lets you rename or remove that connection. Switching slots keeps
+  live sessions and selected files; names and paired devices are saved locally.
+  On mobile the sidebar collapses and a bar shows the open connection and its
+  status.
+- Remembered devices. Each browser can create an opt-in device identity with a
+  non-extractable private key. After one manual fingerprint comparison, a
+  connection pairs with the verified peer; later sessions check fresh mutual
+  signatures bound to both connection fingerprints. A changed key is replaced
+  only on explicit choice. Forget a device or delete the identity at any time.
   Identity-enabled signaling uses v4; temporary v3 sessions remain available.
-- Keep verified sessions open for “Send another file”, with separate acceptance
-  and storage for each file.
-- Preserve the previous memory download until the next file is accepted.
-- Add bounded queues (32 files per side), sending in both directions, per-file
-  progress and results, queue removal, and incoming-file decline.
-- Add explicit Disconnect and live Send/Receive navigation. The initial receiver
-  can use Send to add files without reconnecting. Disconnect
-  aborts unfinished writes while preserving the last completed memory download.
-- Document the hosted-first, serverless UX roadmap.
-- Add shareable invitation links. Codes travel in the URL fragment, which is
-  never sent to the host and is removed from the address bar on opening. An
-  offer link opens a preview that suggests an idle connection (the one paired
-  with the sender's device first) and fills in the code without answering. An
-  answer link opened in the same browser connects the waiting sender tab;
-  elsewhere it shows the answer to copy. **Share link** uses the Web Share API
-  where available; **Copy link** and the bare code always remain.
+- Verified sessions stay open for more files: bounded queues (32 files per
+  side), sending in both directions, per-file acceptance, progress, and
+  receipts, queue removal, and incoming-file decline.
+- **Disconnect**, which aborts unfinished writes, and Send/Receive navigation
+  within a live session. The initial receiver can send files without
+  reconnecting.
+- Shareable invitation links. Codes travel in the URL fragment, which is never
+  sent to the host and is removed from the address bar on opening. An offer
+  link opens a preview that suggests an idle connection (the one paired with
+  the sender's device first) and fills in the code without answering. An answer
+  link opened in the same browser connects the waiting sender tab; elsewhere it
+  shows the answer to copy. **Share link** uses the Web Share API where
+  available; **Copy link** and the bare code always remain.
+- The hosted-first, serverless [UX roadmap](docs/ux-roadmap.md).
 
 ### Changed
 
-- Each connection now remembers its own device instead of picking from a global
-  contact list. Opt in per connection; after manual fingerprint comparison,
-  “Remember this device for …” (ticked by default) pairs the verified peer.
-  A changed key is only replaced on explicit choice. Saved contacts are no
-  longer read.
 - Upgrade connection/session framing to v3 with per-file identifiers. Both peers
   must update; v2 codes are rejected before connection setup.
 - Connection codes are compressed to roughly half their length (`HC1.` plus
@@ -44,12 +39,13 @@
   answer and carries a reference shared by both, so a pasted offer in the
   answer field, or an answer to a different code, is rejected with a clear
   message while the live offer stays valid. Codes may be pasted as part of a
-  link. Earlier 0.0.5 drafts' codes are rejected.
-- New device identity private keys are non-extractable.
+  link. Codes from earlier 0.0.5 drafts are rejected.
 - Replace the receive-storage choice with a single **Accept file** button that
   treats every file size the same: stream to Downloads where supported, else
   use the native save picker, else buffer up to 64 MiB in memory and hand it
   to Downloads automatically on completion.
+- A completed memory download stays available via **Save again** until the next
+  file is accepted, including after Disconnect.
 
 ### Removed
 
