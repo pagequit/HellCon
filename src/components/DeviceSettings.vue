@@ -54,7 +54,7 @@ defineExpose({ refreshIdentity });
 </script>
 
 <template>
-  <details v-if="supported">
+  <details v-if="supported" class="config-details">
     <summary>Remembered device</summary>
     <p class="status">Optionally remember the device on this connection, so later sessions verify it automatically. This uses a device identity stored in this browser and shared by all connections. Clearing site data loses it. Trusted app code is required: it can use this identity.</p>
     <fieldset class="device-settings" :disabled="disabled || working || !loaded">

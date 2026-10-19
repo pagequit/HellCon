@@ -467,7 +467,7 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
       <div v-if="outgoing" class="progress" role="progressbar" :aria-valuenow="progress" aria-valuemin="0" aria-valuemax="100" aria-label="Sending progress"><div :style="{ width: progress + '%' }"></div></div>
     </section>
     <DeviceSettings ref="devices" :paired="connection.peerKey" :remember="connection.rememberDevice" :disabled="busy || connected" @update="emit('update', $event)" />
-    <details class="network-details">
+    <details class="config-details">
       <summary>Network settings</summary>
       <NetworkSettings v-model="settings" :disabled="busy || connected" :managed-credentials="managedCredentials" />
     </details>
@@ -487,15 +487,19 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
       <p class="status">A link is as sensitive as a code: send it privately. It may stay in browser history and only works while this page stays open, for up to 5 minutes.</p>
       <details class="code-details">
         <summary>Show code instead</summary>
-        <label class="step" for="output-code">{{ sending ? 'Connection code' : 'Answer code' }}</label>
-        <textarea id="output-code" :value="outputCode" readonly @focus="selectCode" />
-        <button @click="copy('code')">{{ copied === 'code' ? 'Copied!' : 'Copy code' }}</button>
+        <div class="code-entry">
+          <label class="step" for="output-code">{{ sending ? 'Connection code' : 'Answer code' }}</label>
+          <textarea id="output-code" :value="outputCode" readonly @focus="selectCode" />
+          <button @click="copy('code')">{{ copied === 'code' ? 'Copied!' : 'Copy code' }}</button>
+        </div>
       </details>
     </template>
     <template v-if="sending && outputCode">
-      <label class="step" for="answer-input">Paste the receiver’s answer or answer link</label>
-      <textarea id="answer-input" v-model="inputCode" :maxlength="MAX_INPUT_LENGTH" :disabled="step !== 'offer-ready'" />
-      <button class="primary" :disabled="step !== 'offer-ready' || !inputCode.trim()" @click="useAnswer">Connect</button>
+      <div class="code-entry">
+        <label class="step" for="answer-input">Paste the receiver’s answer or answer link</label>
+        <textarea id="answer-input" v-model="inputCode" :maxlength="MAX_INPUT_LENGTH" :disabled="step !== 'offer-ready'" />
+        <button class="primary" :disabled="step !== 'offer-ready' || !inputCode.trim()" @click="useAnswer">Connect</button>
+      </div>
     </template>
     <p v-if="identityStatus" class="status" role="status">{{ identityStatus }}</p>
     <div v-if="fps" class="fingerprint">
@@ -532,8 +536,10 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
     </details>
     <p v-if="!connected && step === 'done'" class="status">Connection ended. Exchange fresh codes to send more files.</p>
     <p v-if="connected" class="status">Connection verified. Either person can add files. Keep both tabs open.</p>
-    <button v-if="connected || busy" @click="disconnect">Disconnect</button>
-    <button v-if="step !== 'idle'" @click="reset()">{{ busy ? 'Cancel connection' : 'Reset' }}</button>
+    <div v-if="step !== 'idle'" class="session-actions">
+      <button v-if="connected || busy" @click="disconnect">Disconnect</button>
+      <button @click="reset()">{{ busy ? 'Cancel connection' : 'Reset' }}</button>
+    </div>
     <p class="status">Before connecting, Send/Receive chooses who starts. Once connected, use either button to jump between sending and receiving without disconnecting. You can switch to your messenger to copy and paste codes; keep this page open until receipt is confirmed.</p>
   </div>
 </template>
