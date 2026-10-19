@@ -104,6 +104,10 @@ export function waitForIceComplete(pc: IcePeer, { signal, timeout = 30000 }: Wai
   });
 }
 
+export function hasRelay(sdp: string) {
+  return sdp.split(/\r?\n/).some(line => /^a=candidate:.*\styp\s+relay(?:\s|$)/i.test(line));
+}
+
 export function validateDescription(sdp: unknown, { allowTurn = false }: Pick<IceOptions, 'allowTurn'> = {}) {
   if (typeof sdp !== 'string' || sdp.length > MAX_SIGNAL_LENGTH || /[^\x09\x0A\x0D\x20-\x7E]/.test(sdp)) {
     throw new Error('Invalid connection description.');
@@ -118,7 +122,7 @@ export function validateDescription(sdp: unknown, { allowTurn = false }: Pick<Ic
   if (fingerprints.length !== 1 || !/^a=fingerprint:sha-256 (?:[\da-f]{2}:){31}[\da-f]{2}$/i.test(fingerprints[0])) {
     throw new Error('A single full SHA-256 fingerprint is required.');
   }
-  if (!allowTurn && lines.some(line => /^a=candidate:.*\styp\s+relay(?:\s|$)/i.test(line))) {
+  if (!allowTurn && hasRelay(sdp)) {
     throw new Error('This code contains a TURN relay. Both people must explicitly enable TURN and create new codes to use a relay.');
   }
   return fingerprints[0].slice('a=fingerprint:sha-256 '.length).toUpperCase().replaceAll(':', ' ');

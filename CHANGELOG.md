@@ -22,6 +22,13 @@
   can use Send to add files without reconnecting. Disconnect
   aborts unfinished writes while preserving the last completed memory download.
 - Document the hosted-first, serverless UX roadmap.
+- Add shareable invitation links. Codes travel in the URL fragment, which is
+  never sent to the host and is removed from the address bar on opening. An
+  offer link opens a preview that suggests an idle connection (the one paired
+  with the sender's device first) and fills in the code without answering. An
+  answer link opened in the same browser connects the waiting sender tab;
+  elsewhere it shows the answer to copy. **Share link** uses the Web Share API
+  where available; **Copy link** and the bare code always remain.
 
 ### Changed
 

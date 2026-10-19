@@ -321,6 +321,9 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 input[type=file] { max-width: 100%; font-size: 0.8rem; }
 input[type=file]::file-selector-button { border: 1px solid #505667; border-radius: 6px; padding: 0.45rem 0.65rem; margin-right: 0.6rem; background: #242a36; color: var(--text); cursor: pointer; }
 .network-details > fieldset { margin-top: 0.65rem; }
+.share-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.share-actions button { font-size: 0.88rem; }
+.code-details[open] { display: flex; flex-direction: column; align-items: start; gap: 0.6rem; }
 .activity-panel { min-width: 0; border-left: 1px solid var(--border); padding-left: 1.5rem; }
 .activity-heading { display: flex; align-items: center; gap: 0.6rem; }
 .activity-heading h2 { font-size: 0.9rem; font-weight: 600; margin: 0; }

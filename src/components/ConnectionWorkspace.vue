@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { nextTick, ref, watch } from 'vue';
 import TransferPanel from './TransferPanel.vue';
 import type { SavedConnection, ConnectionActivity, ConnectionUpdate } from '../lib/connections.ts';
-const props = defineProps<{ connection: SavedConnection; loadTrust: (id: string) => Promise<SavedConnection> }>();
+const props = defineProps<{ connection: SavedConnection; loadTrust: (id: string) => Promise<SavedConnection>; invitation?: { code: string } | null }>();
 const emit = defineEmits<{
   status: [id: string, state: 'ready' | 'connecting' | 'connected'];
   activity: [id: string, item: ConnectionActivity];
   update: [id: string, change: ConnectionUpdate];
+  invitationTaken: [];
 }>();
 const mode = ref<'send' | 'receive'>('send');
 const sessionActive = ref(false), connected = ref(false);
@@ -17,6 +18,16 @@ function navigate(next: 'send' | 'receive') {
   if (connected.value) { direction.value = next; panel.value?.focusDirection(next); }
   else if (!sessionActive.value) mode.value = next;
 }
+// An accepted invitation switches an idle slot to Receive and fills the code;
+// the user still creates the answer.
+watch(() => props.invitation, async invitation => {
+  if (!invitation) return;
+  emit('invitationTaken');
+  if (sessionActive.value) return;
+  mode.value = 'receive';
+  await nextTick();
+  panel.value?.importCode(invitation.code);
+}, { immediate: true });
 function sizeLabel(size: number) {
   if (size < 1024) return `${size} B`;
   const index = Math.min(5, Math.floor(Math.log(size) / Math.log(1024)));

@@ -1,4 +1,4 @@
-# Shareable invitations (planned, not implemented)
+# Shareable invitations
 
 Phase 4 of the [UX roadmap](ux-roadmap.md). The sender shares a link instead of
 a pasted code; the receiver opens it, previews it and creates an answer, which
@@ -102,6 +102,11 @@ QR codes stay deferred. Measured sizes fit a QR code, but generating one needs a
 hand-written encoder or a dependency, and scanning adds camera handling.
 
 ## Implementation steps and acceptance checks
+
+Steps 1–5 and 7 are implemented (`src/lib/codes.ts`, `src/lib/invitations.ts`,
+`InvitationDialog.vue`, and the invitation flow in `scripts/browser-check.ts`,
+which opens the fallback on a second origin instead of a separate browser
+context). Step 6 still needs manual verification.
 
 1. Codec module with Node tests: round trips for both types and versions, bare
    code vs. link, whitespace, invalid base64url, oversized input, decompression

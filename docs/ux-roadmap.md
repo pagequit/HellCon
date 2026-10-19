@@ -88,21 +88,19 @@ storage denial/recovery, and protocol-version validation. Design and review note
 are in [the device identity protocol](device-identities.md); this is not an
 independent cryptographic audit.
 
-## 4. Shareable invitations
+## 4. Shareable invitations — implemented
 
-Detailed in [the invitation plan](invitations.md).
+Detailed in [the invitation design](invitations.md).
 
-For HTTPS, encode fresh offers in URL fragments with an explicit Share/Copy link
-action and an import preview. Keep connection details out of query strings and
-server paths. Fragments still expose their contents to link recipients and any
-service carrying the full link; explain that invitations are private. Clear the
-fragment after import. Provide a similarly convenient answer handoff; an answer
-exchange remains necessary. Keep pasteable codes as the universal fallback.
+Offers and answers are shared as links with the compressed code in the URL
+fragment, through **Share link** where supported or **Copy link**; the bare code
+stays available. Opening a link clears the fragment. An offer opens an import
+preview with slot selection and never answers automatically. An answer link
+reaches the waiting sender tab in the same browser over `BroadcastChannel` and
+otherwise falls back to copy and paste. An answer exchange remains necessary.
 
-Bound and validate payloads, handle stale/incompatible links, and test practical
-URL limits across messengers and mobile browsers. Do not promise a short link
-without a storage service. Consider compressed payloads and QR only after checking
-real payload sizes and decoding limits.
+Still open: manual checks of link length, previews and in-app browsers across
+real messengers and phones. QR codes remain deferred.
 
 ## 5. Guided connection flow
 
