@@ -1,7 +1,12 @@
 # Serverless UX roadmap
 
-The app runs over HTTPS or on localhost. No signaling backend, peer presence
-service, automatic offline-peer reconnection, or silent TURN fallback is in scope.
+The app runs over HTTPS or on localhost. The current build uses manual signaling.
+The next planned addition is [WebTorrent tracker reconnect](webtorrent-reconnect.md):
+a configurable default or custom tracker exchanges encrypted connection codes for
+paired devices, without a Trystero dependency. This replaces the custom rendezvous
+proposal and the earlier blanket exclusion of a signaling backend. Peer presence,
+offline wake-up and silent TURN fallback remain outside scope. The reconnect
+feature is planned, not implemented; the sections below describe current behavior.
 
 ## Connection workspace — implemented
 

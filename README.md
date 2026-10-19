@@ -245,6 +245,23 @@ run `bun run preview` and open the printed localhost URL.
 
 ## Development
 
+### Local WebTorrent tracker
+
+The repository includes [our tracker Dockerfile](tracker/Dockerfile) and a
+separate [Compose service](compose.tracker.yaml), built from the official Node
+image and a locked upstream `bittorrent-tracker` release. With Docker running:
+
+```sh
+bun run tracker:up       # build and start ws://127.0.0.1:8000
+bun run test:tracker     # integration checks inside the test image
+bun run tracker:down
+```
+
+See [tracker setup and deployment](tracker/README.md) for configuration and VPS
+use. The tracker container is ready for development; automatic reconnect in
+the browser is still [planned](docs/webtorrent-reconnect.md). Current app
+connections continue to use manual codes.
+
 ### Local STUN/TURN environment (Linux)
 
 Keep Vite on the host for hot reload; only coturn runs in Docker. Both bind to
