@@ -1,6 +1,32 @@
 # Changelog
 
-## [0.0.5] - Draft (unreleased)
+## [0.0.6] - 2026-10-21
+
+### Fixed
+
+- Cancelling tracker reconnect now settles the pending WebSocket connection
+  immediately and clears its timeout. Socket send failures are reported cleanly.
+- Late answers cannot reach a replacement WebRTC connection while its new offer
+  is gathering.
+- Unauthenticated tracker messages cannot suppress valid offers or evict entries
+  from the replay cache.
+- Rapidly accepting a reconnect proposal twice no longer starts competing key
+  derivations or leaves setup with an unexpected-message error.
+- Tracker integration tests run in a fresh container on every invocation instead
+  of reusing Docker's cached test results.
+
+### Added
+
+- Regression coverage for tracker cancellation and failures, stale answers,
+  replay handling, retry limits, pairing verification, repeated acceptance and
+  reconnect lock handoff between browser tabs.
+
+### Changed
+
+- Document experimental tracker reconnect setup, privacy, revocation and limits
+  in the README.
+
+## [0.0.5] - Development draft
 
 ### Added
 

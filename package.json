@@ -1,7 +1,7 @@
 {
   "name": "hellcon",
   "private": true,
-  "version": "0.0.5",
+  "version": "0.0.6",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -11,7 +11,7 @@
     "turn:down": "docker compose --env-file .env.development down",
     "tracker:up": "docker compose -f compose.tracker.yaml up -d --build --wait",
     "tracker:down": "docker compose -f compose.tracker.yaml down",
-    "test:tracker": "docker build --target test -t hellcon-tracker:test tracker",
+    "test:tracker": "docker build --target test -t hellcon-tracker:test tracker && docker run --rm hellcon-tracker:test",
     "test:turn": "node scripts/browser-check.ts --turn",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",

@@ -26,8 +26,9 @@ its health check; it does not start coturn or require `.env.development`. Vite
 continues to run on the host. No service is enabled at boot and the development
 container has no automatic restart policy.
 
-`test:tracker` builds the Dockerfile's test target and runs native Node WebSocket
-clients against the actual tracker server. It tests both arrival orders, counts
+`test:tracker` builds the Dockerfile's test target, then runs it in a fresh
+container so Docker's build cache cannot skip the tests. Native Node WebSocket
+clients exercise the actual tracker server. Coverage includes both arrival orders, counts
 in announce replies, a 64 KiB code after AES-GCM/base64 encoding, answer routing,
 disconnect cleanup, graceful termination, disabled HTTP and WebSocket scrape,
 malformed/oversized messages, swarm/rate limits, per-socket swarm and peer ID

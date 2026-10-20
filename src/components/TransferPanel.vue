@@ -571,13 +571,19 @@ function proposePairing() {
 async function acceptPairing() {
   const session = active, setup = pairingSetup;
   if (!session?.transfer || pairingState.value !== 'incoming' || !setup) return;
+  // Claim this proposal before key derivation yields; a second click must not
+  // replace its nonce or send a second acceptance while Vue is rerendering.
+  pairingState.value = 'accepted';
   try {
     setup.acceptor = pairingNonce();
     setup.key = await derivePairingKey(session, setup, false);
     if (active !== session || pairingSetup !== setup) return;
     session.transfer.sendPairing({ step: 'accept', nonce: setup.acceptor });
-    pairingState.value = 'accepted';
-  } catch (err) { pairingState.value = ''; pairingError.value = asError(err).message; }
+  } catch (err) {
+    if (active !== session || pairingSetup !== setup) return;
+    try { session.transfer.sendPairing({ step: 'error' }); } catch { /* the session ended */ }
+    pairingState.value = ''; pairingSetup = null; pairingError.value = asError(err).message;
+  }
 }
 function declinePairing() {
   try { active?.transfer?.sendPairing({ step: 'decline' }); } catch { /* the session ended */ }

@@ -10,7 +10,7 @@ RUN npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund \
 FROM dependencies AS test
 COPY server.mjs healthcheck.mjs test.mjs ./
 USER node
-RUN node --test test.mjs
+CMD ["node", "--test", "test.mjs"]
 
 FROM node:24-bookworm-slim@sha256:a5f4366e834695d5f363b920c104953a535d3a9864d1bdf74566a0ebe01daee5 AS runtime
 ENV NODE_ENV=production PORT=8000 DEBUG=""

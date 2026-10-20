@@ -1,11 +1,12 @@
 # HellCon
 
-Current version: **0.0.5** (draft). See the [changelog](CHANGELOG.md) for release
+Current version: **0.0.6**. See the [changelog](CHANGELOG.md) for release
 notes and compatibility changes.
 
-Browser-to-browser file sharing with Vue 3 and WebRTC. There are no accounts, no
-signaling backend, and no server-side file storage: you exchange connection codes
-yourself, through any messenger. Connections are direct by
+Browser-to-browser file sharing with Vue 3 and WebRTC. There are no accounts or
+server-side file storage. Exchange connection codes through a messenger, or
+opt in to experimental tracker reconnect for remembered devices. Manual codes
+need no signaling backend. Connections are direct by
 default. A TURN relay is used only when both people opt in.
 
 This is experimental software, not independently audited or battle-tested.
@@ -27,9 +28,9 @@ has its own setup and live session.
 
 Switching connections keeps active transfers and selected files alive while the
 tab stays open. Closing or reloading the page ends live sessions and discards
-selected files; reconnect with fresh codes. On small screens, **Show
-connections** opens the sidebar, and the bar beside it shows the open connection
-and its status.
+selected files; reconnect with fresh codes or a saved tracker pairing. On small
+screens, **Show connections** opens the sidebar, and the bar beside it shows the
+open connection and its status.
 
 Names and remembered devices are saved in this browser. Transfer history, file
 contents, connection codes, and relay credentials are not. Clearing site data
@@ -134,6 +135,28 @@ one peer enables identity, the session uses manual comparison without
 remembering. Public identities in codes can link sessions. Browser-stored keys
 are usable by any code the host serves, so they do not protect against a
 malicious host. See [the identity protocol and storage](docs/device-identities.md).
+
+### Experimental reconnect without codes
+
+Once both browsers have remembered each other in a verified session:
+
+1. Under **Network settings → Connection discovery**, choose a custom `wss://`
+   WebTorrent tracker, or the host's default if one is configured.
+2. Click **Set up reconnect**. The other person checks the tracker host and
+   accepts. Both browsers must save the settings before setup reports success.
+3. After disconnecting or reloading, both people open their saved connection and
+   press **Reconnect**. Fresh device proofs authenticate the session; each file
+   still requires acceptance. TURN still requires both people to opt in.
+
+The tracker sees IP addresses, timing and encrypted signaling sizes; codes and
+files remain private from it. The pairing key stays in browser storage. Changing
+Connection discovery applies to new setups; existing pairings keep their tracker.
+**Turn off reconnect** removes the local pairing. The other browser removes its
+copy at the next authenticated manual session if the pairings no longer match.
+
+If reconnect fails, exchange fresh codes. Reconnect attempts started on opposite
+sides of UTC midnight need restarting. See the [implementation status and
+limits](docs/webtorrent-reconnect.md#concept-status).
 
 ## Privacy and security
 
@@ -328,8 +351,9 @@ bun run tracker:down
 ```
 
 See [the tracker README](tracker/README.md) for configuration and VPS use.
-Automatic reconnect in the browser is still
-[planned](docs/webtorrent-reconnect.md); the app uses manual codes.
+The browser supports opt-in [experimental tracker reconnect](#experimental-reconnect-without-codes).
+For a local integration check, run `bun run test:browser --tracker=ws://127.0.0.1:8000`
+after building the app and starting the tracker.
 
 ## Roadmap
 
