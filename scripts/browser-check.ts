@@ -17,6 +17,8 @@ const turn = process.argv.includes('--turn');
 const transport = process.argv.includes('--tcp') ? 'tcp' : 'udp';
 const streaming = process.argv.includes('--stream-download');
 const connections = process.argv.includes('--connections');
+// Opt-in: tracker reconnect against a real WebSocket tracker, e.g. --tracker=wss://tracker.example
+const trackerUrl = process.argv.find(arg => arg.startsWith('--tracker='))?.slice('--tracker='.length) ?? '';
 const screenshotDirectory = process.env.BROWSER_SCREENSHOT_DIR || (process.argv.includes('--screenshots') ? join(tmpdir(), 'hellcon-layout') : '');
 const vite = turn ? await (await import('vite')).createServer({ server: { middlewareMode: true }, appType: 'spa' }) : null;
 const profile = await mkdtemp(join(tmpdir(), 'hellcon-browser-'));
@@ -597,6 +599,49 @@ try {
     const rememberedBytes = await evaluate(identityReceiver, async () => { const bytes = new Uint8Array(await (await fetch(window.__hellcon.element<HTMLAnchorElement>('a.download').href)).arrayBuffer()); return { length: bytes.length, valid: bytes.every(byte => byte === 123) }; });
     assert.deepEqual(rememberedBytes, { length: 4096, valid: true });
     console.log('PASS: identities and paired connections persist across reload; fresh mutual proofs authenticate the paired device and transfer exact bytes without manual reconfirmation.');
+
+    if (trackerUrl) {
+      const both = [identitySender, identityReceiver];
+      await input(identitySender, '#tracker-url', trackerUrl);
+      await click(identitySender, 'Set up reconnect');
+      await wait(identityReceiver, () => document.body.textContent?.includes('proposes reconnecting through'));
+      await checkAccessibility(identityReceiver, 'reconnect proposal');
+      if (screenshotDirectory) await evaluate(identityReceiver, () => window.__hellcon.element('.reconnect-setup').scrollIntoView({ block: 'center' }));
+      await screenshot(identityReceiver, 'reconnect-proposal');
+      await click(identityReceiver, 'Accept');
+      for (const session of both) await wait(session, () => document.body.textContent?.includes('Reconnect is set up'));
+      if (screenshotDirectory) await evaluate(identitySender, () => window.__hellcon.element('.reconnect-setup').scrollIntoView({ block: 'center' }));
+      await screenshot(identitySender, 'reconnect-set-up');
+      await click(identitySender, 'Disconnect');
+      await wait(identityReceiver, () => !document.querySelector('.incoming'));
+      for (const [session, url] of [[identitySender, origin], [identityReceiver, receiverOrigin]]) {
+        await call('Page.navigate', { url }, session);
+        await wait(session, () => !!document.querySelector('#stun-provider'));
+      }
+      await click(identityReceiver, 'Receive');
+      for (const session of both) {
+        await input(session, '#stun-provider', 'none');
+        await wait(session, () => [...document.querySelectorAll('button')].some(button => button.textContent === 'Reconnect' && !button.disabled));
+      }
+      await click(identitySender, 'Reconnect');
+      await wait(identitySender, () => document.body.textContent?.includes('Waiting for your peer on'));
+      await checkAccessibility(identitySender, 'reconnect waiting');
+      if (screenshotDirectory) await evaluate(identitySender, () => [...document.querySelectorAll('button')].find(button => button.textContent === 'Reconnect')?.scrollIntoView({ block: 'start' }));
+      await screenshot(identitySender, 'reconnect-waiting');
+      await click(identityReceiver, 'Reconnect');
+      for (const session of both) await wait(session, () => document.body.textContent?.includes('Paired device authenticated'));
+      assert.equal(await evaluate(identitySender, () => !!document.querySelector('#output-code')), false, 'No code is shown on reconnect');
+      for (const [from, to, size] of [[identitySender, identityReceiver, 5000], [identityReceiver, identitySender, 6000]] as const) {
+        await evaluate(from, (size: number) => window.__hellcon.chooseFile(size, 'reconnected.bin'), size);
+        await wait(to, () => !!document.querySelector('.incoming button.primary'));
+        await click(to, 'Accept file');
+        await wait(to, () => !!document.querySelector('a.download'));
+        await wait(from, () => document.body.textContent?.includes('The receiver confirmed the complete file.'));
+        const bytes = await evaluate(to, async () => { const link = window.__hellcon.element<HTMLAnchorElement>('a.download'); const data = new Uint8Array(await (await fetch(link.href)).arrayBuffer()); return { length: data.length, valid: data.every(byte => byte === 123) }; });
+        assert.deepEqual(bytes, { length: size, valid: true });
+      }
+      console.log(`PASS: tracker reconnect through ${new URL(trackerUrl).host}: pairing setup with peer confirmation, reload, Reconnect on both pages without codes, device proofs, exact bytes in both directions.`);
+    }
 
     await click(identitySender, 'Disconnect');
     await wait(identityReceiver, () => !document.querySelector('.incoming'));

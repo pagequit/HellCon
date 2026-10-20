@@ -1,3 +1,4 @@
+import { parsePairing, type ReconnectPairing } from './reconnect.ts';
 import { isRecord } from './validation.ts';
 
 export const CONNECTION_LIMIT = 100;
@@ -9,8 +10,10 @@ export interface SavedConnection {
   peerKey: string;
   // Per-connection opt-in to include this browser's identity in codes.
   rememberDevice: boolean;
+  // Tracker reconnect with the paired device. Cleared whenever that device changes.
+  reconnect: ReconnectPairing | null;
 }
-export type ConnectionUpdate = { name: string } | { peerKey: string } | { rememberDevice: boolean };
+export type ConnectionUpdate = { name: string } | { peerKey: string } | { rememberDevice: boolean } | { reconnect: ReconnectPairing | null };
 export function connectionName(value: string) {
   const name = value.trim();
   if (!name || name.length > 80) throw new Error('Use a connection name between 1 and 80 characters.');
@@ -20,18 +23,25 @@ export function updateConnection(current: SavedConnection, update: ConnectionUpd
   if ('name' in update) return { ...current, name: connectionName(update.name) };
   if ('peerKey' in update) {
     if (update.peerKey && !/^04[0-9a-f]{128}$/.test(update.peerKey)) throw new Error('Invalid paired device.');
-    return { ...current, peerKey: update.peerKey };
+    return { ...current, peerKey: update.peerKey, reconnect: update.peerKey === current.peerKey ? current.reconnect : null };
   }
   if ('rememberDevice' in update) return { ...current, rememberDevice: update.rememberDevice === true };
+  if ('reconnect' in update) {
+    if (!update.reconnect) return { ...current, reconnect: null };
+    const reconnect = parsePairing(update.reconnect, current.peerKey);
+    if (!reconnect) throw new Error('Reconnect needs this connection’s paired device. Pair again and retry.');
+    return { ...current, reconnect };
+  }
   throw new Error('Invalid connection update.');
 }
 export function emptyConnection(number = 1): SavedConnection {
-  return { id: crypto.randomUUID(), number, name: `Con ${number}`, peerKey: '', rememberDevice: false };
+  return { id: crypto.randomUUID(), number, name: `Con ${number}`, peerKey: '', rememberDevice: false, reconnect: null };
 }
 function validateConnection(value: unknown): SavedConnection {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id || !Number.isSafeInteger(value.number) || (value.number as number) < 1 ||
       typeof value.name !== 'string' || typeof value.peerKey !== 'string') throw new Error('Saved connections are unreadable.');
-  return updateConnection({ id: value.id, number: value.number as number, name: connectionName(value.name), peerKey: '', rememberDevice: value.rememberDevice === true }, { peerKey: value.peerKey });
+  const record = updateConnection({ id: value.id, number: value.number as number, name: connectionName(value.name), peerKey: '', rememberDevice: value.rememberDevice === true, reconnect: null }, { peerKey: value.peerKey });
+  return { ...record, reconnect: parsePairing(value.reconnect, record.peerKey) };
 }
 async function database() {
   return new Promise<IDBDatabase>((resolve, reject) => {

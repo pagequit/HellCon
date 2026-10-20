@@ -13,6 +13,8 @@ export interface SessionCallbacks {
   onDecline(direction: 'send' | 'receive', meta: FileMetadata): void;
   onError(error: Error): void;
   onClose(): void;
+  // Reconnect setup messages, delivered only after both peers verified.
+  onPairing?(message: Record<string, unknown>): void;
 }
 export interface SessionAuthentication { sign(): Promise<string>; verify(proof: unknown): Promise<void> }
 interface Active { id: number; transfer: Transfer; meta: FileMetadata }
@@ -90,6 +92,10 @@ export class FileSession {
     if (this.nextId + files.length * 2 > 0xffffffff) throw new Error('Start a new session.');
     for (const file of files) { this.pending.push({ id: this.nextId, file }); this.nextId += 2; }
     this.callbacks.onQueue([...this.pending]); this.pump();
+  }
+  sendPairing(message: Record<string, unknown>) {
+    if (!this.started || this.closed) throw new Error('Connection ended.');
+    this.control({ ...message, type: 'pairing' });
   }
   remove(id: number) { this.pending = this.pending.filter(item => item.id !== id); this.callbacks.onQueue([...this.pending]); }
   accept(destination: FileDestination | null = null) {
@@ -170,6 +176,7 @@ export class FileSession {
       this.peerReady = true; this.ready(); return;
     }
     if (!this.started) throw new Error('File data arrived before verification.');
+    if (msg.type === 'pairing' && this.callbacks.onPairing) { this.callbacks.onPairing(msg); return; }
     if (typeof msg.id !== 'number' || !Number.isInteger(msg.id) || msg.id <= 0 || msg.id > 0xffffffff) throw new Error('Invalid file ID.');
     if (msg.type === 'start') {
       if (this.incoming || msg.id % 2 !== (this.initiator ? 0 : 1) || msg.id <= this.lastRemoteId) throw new Error('Unexpected file offer.');

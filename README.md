@@ -217,7 +217,9 @@ img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none';
 frame-ancestors 'none'
 ```
 
-Inline styles are used for progress and Vue visibility. Custom policies must
+Inline styles are used for progress and Vue visibility. The experimental
+tracker reconnect also needs the tracker in `connect-src`, for example
+`connect-src 'self' wss://tracker.example`. Custom policies must
 permit same-origin workers and frames. Test headers on the actual host; CSP is
 defense in depth, not a substitute for trusting the host or a WebRTC egress
 filter. `robots.txt` and indexing metadata are crawler requests, not access
@@ -245,6 +247,7 @@ bun run test                        # unit tests
 bun run build
 bun run test:browser                # Chromium integration and axe checks against dist/
 bun run test:browser --connections  # sidebar, persistence, live switching, mobile layout
+bun run test:browser --tracker=wss://tracker.example  # experimental tracker reconnect
 bun run test:download               # real hosted downloads up to 120 MiB, no native picker
 bun run test:cross-browser          # Brave sender → Firefox receiver
 bun audit

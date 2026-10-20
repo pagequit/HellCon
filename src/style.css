@@ -330,6 +330,8 @@ summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 input[type=file] { max-width: 100%; font-size: 0.8rem; }
 input[type=file]::file-selector-button { border: 1px solid #505667; border-radius: 6px; padding: 0.45rem 0.65rem; margin-right: 0.6rem; background: #242a36; color: var(--text); cursor: pointer; }
 .session-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.reconnect-setup { display: flex; flex-direction: column; gap: var(--space-sm); min-width: 0; border-top: 1px solid var(--border); padding-top: var(--space-md); }
+.reconnect-setup .status { margin: 0; line-height: 1.6; }
 .session-actions button { font-size: 0.88rem; }
 .storage-error { color: #ffb4a9; background: #422725; border: 1px solid #8e5147; border-radius: 8px; padding: 1rem; font-size: 0.85rem; line-height: 1.6; }
 .mobile-bar { display: none; }

@@ -8,6 +8,7 @@ declare module '*.vue' {
 interface ImportMetaEnv {
   readonly VITE_ICE_ENDPOINT?: string;
   readonly VITE_STUN_URL?: string;
+  readonly VITE_TRACKER_URL?: string;
 }
 
 interface Window {

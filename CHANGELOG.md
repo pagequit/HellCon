@@ -21,6 +21,11 @@
 - **Disconnect**, which aborts unfinished writes, and Send/Receive navigation
   within a live session. The initial receiver can send files without
   reconnecting.
+- Experimental tracker reconnect for paired devices. During a verified session,
+  one person proposes a WebTorrent tracker and the other confirms it; later,
+  both press **Reconnect** instead of exchanging codes. The tracker only relays
+  encrypted offers and answers; device proofs still authenticate the session.
+  See the [concept status](docs/webtorrent-reconnect.md#concept-status).
 - The hosted-first, serverless [UX roadmap](docs/ux-roadmap.md).
 
 ### Changed

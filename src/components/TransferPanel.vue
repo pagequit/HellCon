@@ -13,10 +13,16 @@ import { FileSession, QUEUE_LIMIT, type QueueItem } from '../lib/session.ts';
 import { ConnectionDiagnostics } from '../lib/connection-diagnostics.ts';
 import { createDownloadDestination, supportsStreamingDownload } from '../lib/download.ts';
 import type { ConnectionUpdate, SavedConnection } from '../lib/connections.ts';
+import { derivePairing, discoveryId, pairingNonce, parseNonce, signalingKey, trackerUrl } from '../lib/reconnect.ts';
+import { ReconnectAttempt } from '../lib/tracker.ts';
+import type { Identity } from '../lib/identity.ts';
 
-type Step = 'session-ready' | 'idle' | 'gathering' | 'offer-ready' | 'answer-ready' | TransferState;
+type Step = 'session-ready' | 'idle' | 'discovering' | 'gathering' | 'offer-ready' | 'answer-ready' | TransferState;
 interface Session {
   pc: RTCPeerConnection;
+  // Offers and creates the data channel. Manual setup follows Send/Receive;
+  // tracker reconnect lets the lower device key offer.
+  initiator: boolean;
   options: IceOptions;
   controller: AbortController;
   transfer: FileSession | null;
@@ -86,11 +92,24 @@ const receiveMethod = computed(() => {
 });
 const savedToDisk = ref(false);
 let active: Session | null = null;
+// Tracker reconnect: one attempt per slot and browser profile, cancelled by
+// reset, failure and unmount. reconnectRun invalidates stale async steps.
+let attempt: ReconnectAttempt | null = null, releaseLock: (() => void) | null = null, attemptTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectRun = 0;
+const discoveryHost = ref(''), discoveryPeers = ref(0);
+// Reconnect setup over a session whose peer proved the paired device key.
+const authenticatedPeer = ref('');
+const pairingState = ref<'' | 'proposed' | 'incoming' | 'accepted' | 'done'>(''), pairingError = ref('');
+const proposedTracker = ref(import.meta.env.VITE_TRACKER_URL || ''), incomingTracker = ref('');
+let pairingSetup: { tracker: string; proposer: string; acceptor?: string; key?: CryptoKey } | null = null;
+const canPair = computed(() => connected.value && !!authenticatedPeer.value && authenticatedPeer.value === props.connection.peerKey);
+const trackerHost = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 const busy = computed(() => !['idle', 'closed', 'done', 'session-ready'].includes(step.value));
 const status = computed(() => ({
   'session-ready': 'Connected. Add files to send, or wait for your peer.',
   idle: props.sending ? 'Choose a file to start.' : 'Paste the sender’s connection code to start.',
+  discovering: discoveryPeers.value ? 'Your peer is online. Connecting…' : `Waiting for your peer on ${discoveryHost.value}. Ask them to open this connection and press Reconnect.`,
   gathering: 'Gathering connection info (up to 30 seconds)…',
   'offer-ready': 'Send your code through an authenticated channel, then paste the answer.',
   'answer-ready': 'Send your answer back, then compare both full fingerprints.',
@@ -121,6 +140,7 @@ function dispose() {
     if (incoming.value && receiveState.value && !['done', 'closed'].includes(receiveState.value)) receiveState.value = 'closed';
   }
   active = null; connected.value = false; queuedFiles.value = []; emit('sessionChange', false);
+  authenticatedPeer.value = ''; pairingState.value = ''; pairingError.value = ''; pairingSetup = null;
   managedCredentials.value = null; settings.value.allowTurn = false;
   if (!old) return;
   clearTimeout(old.timer);
@@ -131,9 +151,14 @@ function dispose() {
   old.transfer?.close();
   old.pc.ondatachannel = old.pc.onconnectionstatechange = null;
 }
+function stopAttempt() {
+  reconnectRun++; clearTimeout(attemptTimer);
+  attempt?.close(); attempt = null;
+  releaseLock?.(); releaseLock = null;
+}
 function reset(keepNetwork = false) {
   const allowTurn = settings.value.allowTurn;
-  dispose(); revokeDownload(); clearTimeout(copyTimer);
+  stopAttempt(); dispose(); revokeDownload(); clearTimeout(copyTimer);
   if (keepNetwork) settings.value.allowTurn = allowTurn;
   latestDiagnostics = null; diagnosticLines.value = [];
   managedCredentials.value = null;
@@ -148,7 +173,7 @@ function reset(keepNetwork = false) {
 function fail(session: Session, err: unknown) {
   if (active !== session) return;
   session.diagnostics.record('session failed');
-  dispose();
+  stopAttempt(); dispose();
   managedCredentials.value = null;
   fps.value = incoming.value = null;
   outputCode.value = ''; verified.value = false;
@@ -176,7 +201,7 @@ function pickFiles(event: Event) {
 }
 function removeQueued(id: number) { active?.transfer?.remove(id); }
 function disconnect() {
-  dispose(); step.value = 'closed';
+  stopAttempt(); dispose(); step.value = 'closed';
   if (sendState.value && sendState.value !== 'done') sendState.value = 'closed';
   if (receiveState.value && receiveState.value !== 'done') receiveState.value = 'closed';
   incoming.value = null; outputCode.value = ''; fps.value = null; verified.value = false;
@@ -187,17 +212,25 @@ function attach(session: Session, channel: RTCDataChannel) {
   if (session.transfer || channel.label !== 'hellcon-v3' || !channel.ordered || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null) {
     channel.close(); fail(session, new Error('Unexpected data channel.')); return;
   }
-  session.transfer = new FileSession(channel, !!props.sending, {
+  const transfer = session.transfer = new FileSession(channel, session.initiator, {
     onReady: () => { if (active === session) {
       connected.value = true; step.value = 'session-ready'; clearTimeout(session.timer);
+      stopAttempt();
       // Ready implies both fresh proofs verified, so the key may now be saved.
       if (session.identityContext && session.remoteHello) {
         const key = session.remoteHello.key;
-        if (session.expected === key) identityStatus.value = 'Paired device authenticated for this connection.';
-        else if (rememberPeer.value) { emit('update', { peerKey: key }); identityStatus.value = `Device proof checked. Remembered for ${props.connection.name}.`; }
+        if (session.expected === key) { identityStatus.value = 'Paired device authenticated for this connection.'; authenticatedPeer.value = key; }
+        else if (rememberPeer.value) { emit('update', { peerKey: key }); identityStatus.value = `Device proof checked. Remembered for ${props.connection.name}.`; authenticatedPeer.value = key; }
         else identityStatus.value = 'Device proof checked. This device was not remembered.';
       }
+      // Files chosen before connecting join the queue once the session is ready,
+      // so a replaced reconnect peer never takes them along.
+      if (selectedFiles.value.length) {
+        try { transfer.add(selectedFiles.value); selectedFiles.value = []; file.value = null; }
+        catch (err) { error.value = asError(err).message; }
+      }
     } },
+    onPairing: message => void receivePairing(session, message),
     onQueue: items => { if (active === session) queuedFiles.value = items; },
     onState: (direction, state, meta) => {
       if (active !== session) return;
@@ -230,11 +263,10 @@ function attach(session: Session, channel: RTCDataChannel) {
     onClose: () => { if (active === session) disconnect(); },
     onError: err => fail(session, err),
   });
-  if (props.sending) { session.transfer.add(selectedFiles.value); selectedFiles.value = []; file.value = null; }
   configureIdentity(session);
   if (verified.value) session.transfer.verify();
 }
-function start() {
+function start(initiator: boolean) {
   const chosen = settings.value;
   const options = {
     ...chosen,
@@ -248,7 +280,7 @@ function start() {
     if (latestDiagnostics === diagnostics) diagnosticLines.value = lines;
   });
   latestDiagnostics = diagnostics; diagnosticLines.value = [...diagnostics.lines];
-  const session: Session = { pc, options, controller: new AbortController(), transfer: null, diagnostics };
+  const session: Session = { pc, initiator, options, controller: new AbortController(), transfer: null, diagnostics };
   active = session; emit('sessionChange', true);
   session.timer = setTimeout(() => fail(session, new Error('Connection timed out. Start again with new codes.')), 5 * 60 * 1000);
   pc.ondatachannel = event => attach(session, event.channel);
@@ -273,7 +305,7 @@ async function createCode() {
       if (!file.value) throw new Error('Choose a file first.');
       validateMetadata({ name: file.value.name, size: file.value.size, mime: file.value.type || '' });
     }
-    session = start();
+    session = start(!!props.sending);
     // Re-read saved trust for each connection; another tab may have forgotten
     // the paired peer or replaced the local identity since this page loaded.
     if (props.connection.rememberDevice) {
@@ -346,7 +378,7 @@ function configureIdentity(session: Session) {
     else if (session.localHello || session.remoteHello) identityStatus.value = 'Both people must use their device identity to remember each other. Compare fingerprints manually for this connection.';
     return;
   }
-  const initiator = !!props.sending;
+  const initiator = session.initiator;
   const context: IdentityContext = {
     offer: initiator ? session.localHello : session.remoteHello,
     answer: initiator ? session.remoteHello : session.localHello,
@@ -370,6 +402,178 @@ function verify() {
   clearTimeout(session.timer);
   session.timer = setTimeout(() => { if (active === session && !session.transfer) fail(session, new Error('Connection timed out.')); }, 60000);
   session.transfer?.verify();
+}
+// Holds a Web Lock for the attempt so two tabs of this browser never reconnect
+// the same slot at once. Resolves null when another tab holds it.
+function exclusive(name: string) {
+  if (!navigator.locks) return Promise.resolve<(() => void) | null>(() => {});
+  return new Promise<(() => void) | null>(resolve => {
+    navigator.locks.request(name, { ifAvailable: true }, lock => lock ? new Promise<void>(release => resolve(release)) : resolve(null)).catch(() => resolve(null));
+  });
+}
+function abortReconnect(err: unknown) {
+  if (active) { fail(active, err); return; }
+  stopAttempt(); settings.value.allowTurn = false;
+  emit('sessionChange', false);
+  error.value = asError(err).message; step.value = 'closed';
+}
+interface ReconnectContext { run: number; identity: Identity; peerKey: string }
+const cancelled = () => new Error('Reconnect cancelled.');
+// Each offer or answer gets a fresh peer connection; the previous one is closed.
+async function reconnectPeer(context: ReconnectContext, initiator: boolean) {
+  if (context.run !== reconnectRun) throw cancelled();
+  const allowTurn = settings.value.allowTurn;
+  if (active) dispose();
+  settings.value.allowTurn = allowTurn;
+  fps.value = null; verified.value = false; identityStatus.value = '';
+  const session = start(initiator);
+  session.expected = context.peerKey; session.identity = context.identity; session.localHello = hello(context.identity);
+  const configured = await fetchTurnOptions(session.options, iceEndpoint, { signal: session.controller.signal });
+  if (active !== session) throw cancelled();
+  session.pc.setConfiguration(iceConfiguration(configured));
+  managedCredentials.value = session.options.allowTurn && session.options.managedTurn ? configured : null;
+  return session;
+}
+function checkPeer(context: ReconnectContext, key: string | undefined) {
+  if (key !== context.peerKey) throw new Error('A different device answered on this pairing. Exchange codes manually to check it.');
+}
+async function reconnectOffer(context: ReconnectContext) {
+  const session = await reconnectPeer(context, true);
+  session.ref = createRef();
+  attach(session, session.pc.createDataChannel('hellcon-v3'));
+  const sdp = await createOffer(session.pc, { ...session.options, signal: session.controller.signal });
+  if (active !== session) throw cancelled();
+  session.diagnostics.record('reconnect offer ready');
+  return encodeCode({ type: 'offer', ref: session.ref, sdp, identity: session.localHello });
+}
+async function reconnectAnswer(context: ReconnectContext, text: string) {
+  const session = await reconnectPeer(context, false);
+  const offer = await decodeCode(text, { type: 'offer', allowTurn: session.options.allowTurn });
+  if (active !== session) throw cancelled();
+  checkPeer(context, offer.identity?.key);
+  session.ref = offer.ref; session.remoteHello = offer.identity;
+  const options = { ...session.options, signal: session.controller.signal };
+  const sdp = await createAnswer(session.pc, offer.sdp, options);
+  if (active !== session) throw cancelled();
+  const code = await encodeCode({ type: 'answer', ref: session.ref, sdp, identity: session.localHello });
+  session.diagnostics.record('reconnect answer ready');
+  fps.value = getFingerprints(session.pc, options); configureIdentity(session);
+  return code;
+}
+async function reconnectAccept(context: ReconnectContext, text: string) {
+  const session = active;
+  if (context.run !== reconnectRun || !session?.initiator || !session.ref) throw cancelled();
+  const answer = await decodeCode(text, { type: 'answer', ref: session.ref, allowTurn: session.options.allowTurn });
+  if (active !== session) throw cancelled();
+  checkPeer(context, answer.identity?.key);
+  session.remoteHello = answer.identity;
+  await acceptAnswer(session.pc, answer.sdp, session.options);
+  if (active !== session) throw cancelled();
+  session.diagnostics.record('answer applied');
+  fps.value = getFingerprints(session.pc, session.options); configureIdentity(session);
+}
+async function reconnect() {
+  if (busy.value || connected.value) return;
+  reset(true);
+  const run = reconnectRun;
+  step.value = 'discovering'; discoveryPeers.value = 0; emit('sessionChange', true);
+  try {
+    const release = await exclusive(`hellcon-reconnect-${props.connection.id}`);
+    if (run !== reconnectRun) { release?.(); return; }
+    if (!release) throw new Error('Another HellCon tab is already reconnecting this connection.');
+    releaseLock = release;
+    // Re-read trust and identity: another tab may have forgotten the device.
+    const trust = await props.loadTrust();
+    const pairing = trust.reconnect;
+    if (!pairing) throw new Error('Reconnect is not set up for this connection. Exchange codes manually.');
+    const identity = await devices.value?.refreshIdentity();
+    if (run !== reconnectRun) return;
+    if (!identity || identity.publicKey !== pairing.localKey) throw new Error('This browser’s device identity changed since reconnect was set up. Exchange codes manually and set it up again.');
+    const [infoHash, key] = await Promise.all([discoveryId(pairing.key), signalingKey(pairing.key)]);
+    if (run !== reconnectRun) return;
+    const url = pairing.trackers[0]!;
+    discoveryHost.value = trackerHost(url);
+    const context: ReconnectContext = { run, identity, peerKey: pairing.peerKey };
+    const current: ReconnectAttempt = new ReconnectAttempt({
+      url, infoHash, key, initiator: identity.publicKey < pairing.peerKey,
+      hooks: {
+        createOffer: () => reconnectOffer(context),
+        createAnswer: offer => reconnectAnswer(context, offer),
+        acceptAnswer: answer => reconnectAccept(context, answer),
+        onPeers: count => { if (attempt === current) discoveryPeers.value = count; },
+        onError: err => { if (attempt === current) abortReconnect(err); },
+      },
+    });
+    attempt = current;
+    attemptTimer = setTimeout(() => abortReconnect(new Error('Reconnect timed out. Check that both people pressed Reconnect, or exchange codes manually.')), 5 * 60 * 1000);
+    await current.start();
+  } catch (err) { if (run === reconnectRun) abortReconnect(err); }
+}
+function derivePairingKey(session: Session, setup: { tracker: string; proposer: string; acceptor?: string }, proposer: boolean) {
+  const context = session.identityContext, local = session.localHello?.key, remote = session.remoteHello?.key;
+  if (!context || !local || !remote || !setup.acceptor) throw new Error('Reconnect needs a session authenticated by both device identities.');
+  return derivePairing({
+    proposerNonce: setup.proposer, acceptorNonce: setup.acceptor,
+    proposerKey: proposer ? local : remote, acceptorKey: proposer ? remote : local,
+    offerFingerprint: context.offerFingerprint, answerFingerprint: context.answerFingerprint, tracker: setup.tracker,
+  });
+}
+function storePairing(session: Session, tracker: string, key: CryptoKey) {
+  emit('update', { reconnect: { version: 1, trackers: [tracker], key, localKey: session.localHello!.key, peerKey: session.remoteHello!.key } });
+}
+// The proposer suggests a tracker; the peer sees it and accepts before anything
+// is stored or contacted. Both contribute a nonce; the proposer stores first.
+function proposePairing() {
+  const session = active;
+  if (!session?.transfer || !canPair.value || pairingState.value === 'proposed' || pairingState.value === 'accepted') return;
+  try {
+    pairingSetup = { tracker: trackerUrl(proposedTracker.value), proposer: pairingNonce() };
+    session.transfer.sendPairing({ step: 'propose', tracker: pairingSetup.tracker, nonce: pairingSetup.proposer });
+    pairingState.value = 'proposed'; pairingError.value = '';
+  } catch (err) { pairingError.value = asError(err).message; }
+}
+async function acceptPairing() {
+  const session = active, setup = pairingSetup;
+  if (!session?.transfer || pairingState.value !== 'incoming' || !setup) return;
+  try {
+    setup.acceptor = pairingNonce();
+    setup.key = await derivePairingKey(session, setup, false);
+    if (active !== session || pairingSetup !== setup) return;
+    session.transfer.sendPairing({ step: 'accept', nonce: setup.acceptor });
+    pairingState.value = 'accepted';
+  } catch (err) { pairingState.value = ''; pairingError.value = asError(err).message; }
+}
+function declinePairing() {
+  try { active?.transfer?.sendPairing({ step: 'decline' }); } catch { /* the session ended */ }
+  pairingState.value = ''; pairingSetup = null;
+}
+async function receivePairing(session: Session, message: Record<string, unknown>) {
+  if (active !== session) return;
+  try {
+    if (message.step === 'propose') {
+      if (pairingState.value === 'proposed' || pairingState.value === 'accepted') throw new Error('You both proposed reconnect at once. Let one person set it up.');
+      if (!canPair.value) {
+        session.transfer?.sendPairing({ step: 'decline' });
+        throw new Error('Your peer proposed tracker reconnect, but this connection has not remembered their device.');
+      }
+      pairingSetup = { tracker: trackerUrl(message.tracker), proposer: parseNonce(message.nonce) };
+      incomingTracker.value = pairingSetup.tracker; pairingState.value = 'incoming'; pairingError.value = '';
+    } else if (message.step === 'accept' && pairingState.value === 'proposed' && pairingSetup) {
+      const setup = pairingSetup;
+      setup.acceptor = parseNonce(message.nonce);
+      const key = await derivePairingKey(session, setup, true);
+      if (active !== session || pairingSetup !== setup) return;
+      storePairing(session, setup.tracker, key);
+      session.transfer?.sendPairing({ step: 'done' });
+      pairingState.value = 'done';
+    } else if (message.step === 'done' && pairingState.value === 'accepted' && pairingSetup?.key) {
+      storePairing(session, pairingSetup.tracker, pairingSetup.key);
+      pairingState.value = 'done';
+    } else if (message.step === 'decline') {
+      if (pairingState.value === 'proposed' || pairingState.value === 'accepted') pairingError.value = 'Your peer declined tracker reconnect.';
+      pairingState.value = ''; pairingSetup = null;
+    } else throw new Error('Unexpected reconnect setup message.');
+  } catch (err) { if (active === session) { pairingState.value = ''; pairingSetup = null; pairingError.value = asError(err).message; } }
 }
 async function acceptFile() {
   const session = active, destination = receiveMethod.value;
@@ -416,7 +620,7 @@ function formatBytes(bytes: number) {
 function selectCode(event: FocusEvent) {
   if (event.target instanceof HTMLTextAreaElement) event.target.select();
 }
-onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); });
+onBeforeUnmount(() => { stopAttempt(); dispose(); revokeDownload(); clearTimeout(copyTimer); });
 </script>
 
 <template>
@@ -434,11 +638,15 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
       <p v-if="outgoing" class="status">Sending: {{ outgoing.name }} — {{ stateLabel(sendState) }} ({{ progress }}%)</p>
       <div v-if="outgoing" class="progress" role="progressbar" :aria-valuenow="progress" aria-valuemin="0" aria-valuemax="100" aria-label="Sending progress"><div :style="{ width: progress + '%' }"></div></div>
     </section>
-    <DeviceSettings ref="devices" :paired="connection.peerKey" :remember="connection.rememberDevice" :disabled="busy || connected" @update="emit('update', $event)" />
+    <DeviceSettings ref="devices" :paired="connection.peerKey" :remember="connection.rememberDevice" :reconnect="connection.reconnect ? trackerHost(connection.reconnect.trackers[0]!) : ''" :disabled="busy || connected" @update="emit('update', $event)" />
     <details class="config-details">
       <summary>Network settings</summary>
       <NetworkSettings v-model="settings" :disabled="busy || connected" :managed-credentials="managedCredentials" />
     </details>
+    <template v-if="connection.reconnect && !connected">
+      <button class="primary" :disabled="busy" @click="reconnect">Reconnect</button>
+      <p class="status">Both people open {{ connection.name }} and press Reconnect; {{ trackerHost(connection.reconnect.trackers[0]!) }} introduces your browsers. Or exchange codes below.</p>
+    </template>
     <p v-if="!connected" class="status">Exchange codes privately. They contain your IP address and connection details.</p>
     <template v-if="!sending">
       <label class="step" for="offer-input">Paste the sender’s connection code</label>
@@ -490,6 +698,25 @@ onBeforeUnmount(() => { dispose(); revokeDownload(); clearTimeout(copyTimer); })
     </details>
     <p v-if="!connected && step === 'done'" class="status">Connection ended. Exchange fresh codes to send more files.</p>
     <p v-if="connected" class="status">Connection verified. Either person can add files. Keep both tabs open.</p>
+    <section v-if="canPair" class="reconnect-setup" aria-labelledby="reconnect-heading">
+      <h2 id="reconnect-heading" class="step">Reconnect without codes</h2>
+      <template v-if="pairingState === 'incoming'">
+        <p class="status">Your peer proposes reconnecting through <strong>{{ trackerHost(incomingTracker) }}</strong>. The tracker sees both IP addresses and when you connect, but not your files or codes.</p>
+        <div class="session-actions">
+          <button class="primary" @click="acceptPairing">Accept</button>
+          <button @click="declinePairing">Decline</button>
+        </div>
+      </template>
+      <p v-else-if="pairingState === 'proposed' || pairingState === 'accepted'" class="status" role="status">Waiting for your peer to confirm…</p>
+      <p v-else-if="pairingState === 'done'" class="status" role="status">Reconnect is set up. Next time, both people open {{ connection.name }} and press Reconnect.</p>
+      <template v-else>
+        <p class="status">Next time, both people press Reconnect instead of exchanging codes. A WebTorrent tracker introduces your browsers: it sees IP addresses and timing, not files or codes. Your peer confirms the tracker first.</p>
+        <label class="step" for="tracker-url">Tracker address</label>
+        <input id="tracker-url" v-model="proposedTracker" class="stun-input" placeholder="wss://tracker.example" autocomplete="off" spellcheck="false" />
+        <button :disabled="!proposedTracker.trim()" @click="proposePairing">{{ connection.reconnect ? 'Set up reconnect again' : 'Set up reconnect' }}</button>
+      </template>
+      <p v-if="pairingError" class="error" role="alert">{{ pairingError }}</p>
+    </section>
     <div v-if="step !== 'idle'" class="session-actions">
       <button v-if="connected || busy" @click="disconnect">Disconnect</button>
       <button @click="reset()">{{ busy ? 'Cancel connection' : 'Reset' }}</button>
