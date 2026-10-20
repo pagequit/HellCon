@@ -2,15 +2,14 @@ import { parseHello, type IdentityHello } from './identity.ts';
 import { asError, isRecord } from './validation.ts';
 import { MAX_SIGNAL_LENGTH, validateDescription, type IceOptions } from './webrtc.ts';
 
-// Connection codes: "HC1." + base64url(deflate-raw(JSON)). The same text works
-// pasted or as a link fragment, which browsers never send to the app host.
+// Connection codes: "HC1." + base64url(deflate-raw(JSON)).
 // Codes carry connection details, not secrets; fingerprints authenticate peers.
 export const CODE_PREFIX = 'HC1.';
 export const MAX_CODE_LENGTH = MAX_SIGNAL_LENGTH;
-// Pasted text may be a full link around the code.
+// Pasted text may contain line breaks or other whitespace around the code.
 export const MAX_INPUT_LENGTH = MAX_CODE_LENGTH * 2;
 const MAX_PAYLOAD = MAX_SIGNAL_LENGTH + 1024;
-const INVALID = 'Invalid connection code. Paste the complete code or link.';
+const INVALID = 'Invalid connection code. Paste the complete code.';
 
 export interface Signal {
   type: 'offer' | 'answer';
@@ -55,17 +54,6 @@ async function inflate(bytes: Uint8Array<ArrayBuffer>) {
 
 export function createRef() { return toBase64Url(crypto.getRandomValues(new Uint8Array(16))); }
 
-// Accepts a bare code or a full link and returns the code text.
-export function codeFromText(text: string) {
-  return text.slice(text.lastIndexOf('#') + 1).replace(/\s+/g, '');
-}
-
-export function codeLink(code: string, base: string) {
-  const url = new URL(base);
-  url.hash = code;
-  return url.href;
-}
-
 export async function encodeCode({ type, ref, sdp, identity }: Signal) {
   const payload = identity ? { version: 4, type, ref, sdp, identity: parseHello(identity) } : { version: 3, type, ref, sdp };
   const code = CODE_PREFIX + toBase64Url(await deflate(JSON.stringify(payload)));
@@ -75,7 +63,7 @@ export async function encodeCode({ type, ref, sdp, identity }: Signal) {
 
 export async function decodeCode(text: unknown, { type, ref, ...options }: DecodeOptions = {}): Promise<Signal> {
   if (typeof text !== 'string' || text.length > MAX_INPUT_LENGTH) throw new Error('Connection code is too large.');
-  const code = codeFromText(text);
+  const code = text.replace(/\s+/g, '');
   if (code.length > MAX_CODE_LENGTH) throw new Error('Connection code is too large.');
   if (!code.startsWith(CODE_PREFIX)) {
     let legacy = false;

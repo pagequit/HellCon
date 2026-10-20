@@ -21,13 +21,6 @@
 - **Disconnect**, which aborts unfinished writes, and Send/Receive navigation
   within a live session. The initial receiver can send files without
   reconnecting.
-- Shareable invitation links. Codes travel in the URL fragment, which is never
-  sent to the host and is removed from the address bar on opening. An offer
-  link opens a preview that suggests an idle connection (the one paired with
-  the sender's device first) and fills in the code without answering. An answer
-  link opened in the same browser connects the waiting sender tab; elsewhere it
-  shows the answer to copy. **Share link** uses the Web Share API where
-  available; **Copy link** and the bare code always remain.
 - The hosted-first, serverless [UX roadmap](docs/ux-roadmap.md).
 
 ### Changed
@@ -38,8 +31,8 @@
   Base64url of deflated JSON). Each code states whether it is an offer or an
   answer and carries a reference shared by both, so a pasted offer in the
   answer field, or an answer to a different code, is rejected with a clear
-  message while the live offer stays valid. Codes may be pasted as part of a
-  link. Codes from earlier 0.0.5 drafts are rejected.
+  message while the live offer stays valid. Codes from earlier 0.0.5 drafts are
+  rejected.
 - Replace the receive-storage choice with a single **Accept file** button that
   treats every file size the same: stream to Downloads where supported, else
   use the native save picker, else buffer up to 64 MiB in memory and hand it
