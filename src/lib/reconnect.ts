@@ -111,6 +111,41 @@ export async function openSignal(key: CryptoKey, route: SignalRoute, text: unkno
   return data.code;
 }
 
+// Compared over each authenticated session, so a pairing stored or turned off
+// on only one side is noticed. It travels only inside the encrypted session.
+export async function pairingCheck(key: CryptoKey) {
+  return hex(new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: label('check') }, key, 128)));
+}
+export function parseCheck(value: unknown) {
+  if (value === '') return value;
+  unhex(value, 16);
+  return value as string;
+}
+
+// Connection discovery: a per-browser preference for new reconnect setups.
+// Existing pairings keep the tracker they were set up with.
+export type DiscoveryChoice = 'manual' | 'default' | 'custom';
+export interface DiscoverySettings { choice: DiscoveryChoice; custom: string }
+const DISCOVERY_STORAGE = 'hellcon-discovery';
+export function loadDiscovery(defaultTracker: string): DiscoverySettings {
+  const fallback: DiscoverySettings = { choice: defaultTracker ? 'default' : 'manual', custom: '' };
+  try {
+    const data: unknown = JSON.parse(localStorage.getItem(DISCOVERY_STORAGE) ?? 'null');
+    if (!isRecord(data) || !['manual', 'default', 'custom'].includes(data.choice as string) || typeof data.custom !== 'string') return fallback;
+    const choice = data.choice === 'default' && !defaultTracker ? 'manual' : data.choice as DiscoveryChoice;
+    return { choice, custom: data.custom.slice(0, 1024) };
+  } catch { return fallback; }
+}
+export function saveDiscovery(settings: DiscoverySettings) {
+  try { localStorage.setItem(DISCOVERY_STORAGE, JSON.stringify({ choice: settings.choice, custom: settings.custom })); }
+  catch { /* the preference lasts for this page */ }
+}
+// The concrete tracker a new pairing would use, or '' for manual codes.
+export function discoveryTracker(settings: DiscoverySettings, defaultTracker: string) {
+  if (settings.choice === 'manual') return '';
+  return trackerUrl(settings.choice === 'default' ? defaultTracker : settings.custom);
+}
+
 // Storage validation: an unusable pairing is dropped rather than failing the record.
 export function parsePairing(value: unknown, peerKey: string): ReconnectPairing | null {
   if (!isRecord(value) || value.version !== RECONNECT_VERSION || !peerKey || value.peerKey !== peerKey) return null;

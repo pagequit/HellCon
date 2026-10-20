@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import type { IceOptions, NetworkSettings } from '../lib/webrtc.ts';
 import { STUN_PROVIDERS } from '../lib/webrtc.ts';
+import type { DiscoverySettings } from '../lib/reconnect.ts';
 const settings = defineModel<NetworkSettings>({ required: true });
-defineProps<{ disabled?: boolean; managedCredentials?: IceOptions | null }>();
+// Discovery stays editable while connected: reconnect is set up over a live session.
+const discovery = defineModel<DiscoverySettings>('discovery', { required: true });
+defineProps<{ disabled?: boolean; managedCredentials?: IceOptions | null; defaultTracker: string }>();
 const iceEndpoint = import.meta.env.VITE_ICE_ENDPOINT || '';
+const host = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 </script>
 
 <template>
@@ -32,5 +36,16 @@ const iceEndpoint = import.meta.env.VITE_ICE_ENDPOINT || '';
         <input v-model="settings.credential" class="stun-input" type="password" aria-label="TURN password" placeholder="TURN password" autocomplete="off" />
       </template>
     </template>
+  </fieldset>
+  <fieldset class="network-settings">
+    <legend>Connection discovery</legend>
+    <label for="discovery">Find paired devices with</label>
+    <select id="discovery" v-model="discovery.choice" class="stun-select">
+      <option value="manual">Manual codes only</option>
+      <option v-if="defaultTracker" value="default">Default tracker ({{ host(defaultTracker) }})</option>
+      <option value="custom">Custom tracker…</option>
+    </select>
+    <input v-if="discovery.choice === 'custom'" id="tracker-url" v-model="discovery.custom" class="stun-input" aria-label="Custom tracker address" placeholder="wss://tracker.example" autocomplete="off" spellcheck="false" />
+    <p class="status">A WebTorrent tracker lets paired devices find each other, so both people press Reconnect instead of exchanging codes. Its operator sees your IP addresses and when your devices meet, not your codes or files. This applies to new reconnect setups; existing ones keep their tracker.</p>
   </fieldset>
 </template>

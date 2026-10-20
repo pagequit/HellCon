@@ -21,10 +21,13 @@
 - **Disconnect**, which aborts unfinished writes, and Send/Receive navigation
   within a live session. The initial receiver can send files without
   reconnecting.
-- Experimental tracker reconnect for paired devices. During a verified session,
-  one person proposes a WebTorrent tracker and the other confirms it; later,
-  both press **Reconnect** instead of exchanging codes. The tracker only relays
-  encrypted offers and answers; device proofs still authenticate the session.
+- Experimental tracker reconnect for paired devices. Choose a tracker under
+  **Network settings → Connection discovery**; during a verified session, one
+  person proposes it and the other confirms it. Setup reports success only
+  after both browsers saved it, and later sessions compare both copies so a
+  pairing missing on one side is turned off on the other. Afterwards both press
+  **Reconnect** instead of exchanging codes. The tracker only relays encrypted
+  offers and answers; device proofs still authenticate the session.
   See the [concept status](docs/webtorrent-reconnect.md#concept-status).
 - The hosted-first, serverless [UX roadmap](docs/ux-roadmap.md).
 

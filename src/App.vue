@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import ConnectionWorkspace from './components/ConnectionWorkspace.vue';
 import AppDialog from './components/AppDialog.vue';
 import { addConnection, CONNECTION_LIMIT, emptyConnection, loadConnections, removeConnection, saveConnection, updateConnection, type ConnectionUpdate, type SavedConnection } from './lib/connections.ts';
+import type { ReconnectPairing } from './lib/reconnect.ts';
 import { asError } from './lib/validation.ts';
 
 const logoUrl = `${import.meta.env.BASE_URL}HellNet_alt.png`;
@@ -104,6 +105,28 @@ function update(id: string, change: ConnectionUpdate) {
     } finally { pending--; if (!pending && refreshRequested) void refresh(); }
   });
 }
+// Pairing setup needs the committed write, rather than the optimistic update
+// used by ordinary settings, before either browser reports success. null
+// removes a pairing the peer could not store or does not share.
+function saveReconnect(id: string, reconnect: ReconnectPairing | null): Promise<void> {
+  if (!persistent) {
+    if (reconnect) return Promise.reject(new Error('Reconnect needs saved connection storage in this browser.'));
+    update(id, { reconnect }); return Promise.resolve();
+  }
+  pending++;
+  const operation = writes.then(async () => {
+    try {
+      const records = await saveConnection(id, { reconnect });
+      if (pending === 1) applyRecords(records);
+      updates?.postMessage('changed');
+    } catch (err) {
+      refreshRequested = true;
+      throw err;
+    } finally { pending--; if (!pending && refreshRequested) void refresh(); }
+  });
+  writes = operation.catch(() => {});
+  return operation;
+}
 // Connection setup re-reads the record so trust forgotten in another tab is
 // never reused from this tab's copy. A failed read stops setup.
 async function trust(id: string) {
@@ -190,7 +213,7 @@ async function remove() {
         <p v-if="error" class="storage-error" role="alert">{{ error }}</p>
         <template v-for="item in connections" :key="item.id">
           <KeepAlive>
-            <ConnectionWorkspace v-if="selected === item.id" :connection="item" :load-trust="trust"
+            <ConnectionWorkspace v-if="selected === item.id" :connection="item" :load-trust="trust" :save-reconnect="saveReconnect"
               @status="setStatus" @update="update" />
           </KeepAlive>
         </template>

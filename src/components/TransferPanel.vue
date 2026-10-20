@@ -2,7 +2,7 @@
 import { asError } from '../lib/validation.ts';
 import type { Fingerprints, IceOptions, NetworkSettings as NetworkSettingsModel } from '../lib/webrtc.ts';
 import type { FileMetadata, TransferState, FileDestination } from '../lib/transfer.ts';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, ref, watch } from 'vue';
 import DeviceSettings from './DeviceSettings.vue';
 import { hello, signIdentity, verifyIdentity, type IdentityState, type IdentityHello, type IdentityContext } from '../lib/identity.ts';
 import NetworkSettings from './NetworkSettings.vue';
@@ -13,7 +13,7 @@ import { FileSession, QUEUE_LIMIT, type QueueItem } from '../lib/session.ts';
 import { ConnectionDiagnostics } from '../lib/connection-diagnostics.ts';
 import { createDownloadDestination, supportsStreamingDownload } from '../lib/download.ts';
 import type { ConnectionUpdate, SavedConnection } from '../lib/connections.ts';
-import { derivePairing, discoveryId, pairingNonce, parseNonce, signalingKey, trackerUrl } from '../lib/reconnect.ts';
+import { derivePairing, discoveryId, discoveryTracker, loadDiscovery, pairingCheck, pairingNonce, parseCheck, parseNonce, saveDiscovery, signalingKey, trackerUrl, type ReconnectPairing } from '../lib/reconnect.ts';
 import { ReconnectAttempt } from '../lib/tracker.ts';
 import type { Identity } from '../lib/identity.ts';
 
@@ -37,7 +37,7 @@ interface Session {
   timer?: ReturnType<typeof setTimeout>;
 }
 
-const props = defineProps<{ sending?: boolean; connection: SavedConnection; loadTrust: () => Promise<SavedConnection> }>();
+const props = defineProps<{ sending?: boolean; connection: SavedConnection; loadTrust: () => Promise<SavedConnection>; saveReconnect: (reconnect: ReconnectPairing | null) => Promise<void> }>();
 const devices = ref<InstanceType<typeof DeviceSettings> | null>(null);
 const identityStatus = ref('');
 // Offered on the verification step whenever the verified peer would change
@@ -82,6 +82,12 @@ const iceEndpoint = import.meta.env.VITE_ICE_ENDPOINT || '';
 const defaultStun = import.meta.env.VITE_STUN_URL || '';
 const settings = ref<NetworkSettingsModel>({ stunChoice: defaultStun ? 'custom' : 'pagequit', customStun: defaultStun, allowTurn: false, managedTurn: !!iceEndpoint, turnUrl: '', username: '', credential: '' });
 const managedCredentials = ref<IceOptions | null>(null);
+// Shared by all connections in this browser; reloaded when a cached workspace
+// returns, since another connection may have changed it.
+const defaultTracker = import.meta.env.VITE_TRACKER_URL || '';
+const discovery = ref(loadDiscovery(defaultTracker));
+watch(discovery, saveDiscovery, { deep: true });
+onActivated(() => { discovery.value = loadDiscovery(defaultTracker); });
 // Every size is received the same way: streamed to Downloads where supported, otherwise
 // through the native save picker, otherwise buffered in memory (capped) and saved on completion.
 const receiveMethod = computed(() => {
@@ -99,9 +105,16 @@ let reconnectRun = 0;
 const discoveryHost = ref(''), discoveryPeers = ref(0);
 // Reconnect setup over a session whose peer proved the paired device key.
 const authenticatedPeer = ref('');
-const pairingState = ref<'' | 'proposed' | 'incoming' | 'accepted' | 'done'>(''), pairingError = ref('');
-const proposedTracker = ref(import.meta.env.VITE_TRACKER_URL || ''), incomingTracker = ref('');
-let pairingSetup: { tracker: string; proposer: string; acceptor?: string; key?: CryptoKey } | null = null;
+const pairingState = ref<'' | 'proposed' | 'incoming' | 'accepted' | 'saving' | 'awaiting-stored' | 'done'>(''), pairingError = ref('');
+// Set when the peer's stored pairing matched this one during this session.
+const pairingConfirmed = ref(false);
+const incomingTracker = ref('');
+let pairingSetup: { tracker: string; proposer: string; acceptor?: string; key?: CryptoKey; stored?: boolean } | null = null;
+const pairingBusy = () => ['proposed', 'accepted', 'saving', 'awaiting-stored'].includes(pairingState.value);
+const selectedTracker = computed(() => {
+  try { return { url: discoveryTracker(discovery.value, defaultTracker), error: '' }; }
+  catch (err) { return { url: '', error: asError(err).message }; }
+});
 const canPair = computed(() => connected.value && !!authenticatedPeer.value && authenticatedPeer.value === props.connection.peerKey);
 const trackerHost = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -140,7 +153,7 @@ function dispose() {
     if (incoming.value && receiveState.value && !['done', 'closed'].includes(receiveState.value)) receiveState.value = 'closed';
   }
   active = null; connected.value = false; queuedFiles.value = []; emit('sessionChange', false);
-  authenticatedPeer.value = ''; pairingState.value = ''; pairingError.value = ''; pairingSetup = null;
+  authenticatedPeer.value = ''; pairingState.value = ''; pairingError.value = ''; pairingSetup = null; pairingConfirmed.value = false;
   managedCredentials.value = null; settings.value.allowTurn = false;
   if (!old) return;
   clearTimeout(old.timer);
@@ -222,6 +235,7 @@ function attach(session: Session, channel: RTCDataChannel) {
         if (session.expected === key) { identityStatus.value = 'Paired device authenticated for this connection.'; authenticatedPeer.value = key; }
         else if (rememberPeer.value) { emit('update', { peerKey: key }); identityStatus.value = `Device proof checked. Remembered for ${props.connection.name}.`; authenticatedPeer.value = key; }
         else identityStatus.value = 'Device proof checked. This device was not remembered.';
+        if (authenticatedPeer.value) void sendPairingCheck(session);
       }
       // Files chosen before connecting join the queue once the session is ready,
       // so a replaced reconnect peer never takes them along.
@@ -518,16 +532,38 @@ function derivePairingKey(session: Session, setup: { tracker: string; proposer: 
     offerFingerprint: context.offerFingerprint, answerFingerprint: context.answerFingerprint, tracker: setup.tracker,
   });
 }
-function storePairing(session: Session, tracker: string, key: CryptoKey) {
-  emit('update', { reconnect: { version: 1, trackers: [tracker], key, localKey: session.localHello!.key, peerKey: session.remoteHello!.key } });
+async function storePairing(session: Session, setup: NonNullable<typeof pairingSetup>, key: CryptoKey) {
+  await props.saveReconnect({ version: 1, trackers: [setup.tracker], key, localKey: session.localHello!.key, peerKey: session.remoteHello!.key });
+  setup.stored = true;
+}
+// Each authenticated session compares stored pairings, so an interrupted setup,
+// a failed write or Turn off reconnect on one side is noticed on the other.
+async function sendPairingCheck(session: Session) {
+  const pairing = props.connection.reconnect;
+  try {
+    const value = pairing && pairing.peerKey === authenticatedPeer.value ? await pairingCheck(pairing.key) : '';
+    if (active === session) session.transfer?.sendPairing({ step: 'check', value });
+  } catch { /* the session ended */ }
+}
+async function receivePairingCheck(session: Session, value: string) {
+  const pairing = props.connection.reconnect;
+  if (!pairing || !authenticatedPeer.value || pairing.peerKey !== authenticatedPeer.value) return;
+  const matches = value === await pairingCheck(pairing.key);
+  if (active !== session || pairingBusy() || props.connection.reconnect !== pairing) return;
+  if (matches) { pairingConfirmed.value = true; return; }
+  await props.saveReconnect(null);
+  if (active === session) pairingError.value = 'Your peer’s device has no matching reconnect settings, so reconnect was turned off here as well. Set it up again to use it.';
 }
 // The proposer suggests a tracker; the peer sees it and accepts before anything
-// is stored or contacted. Both contribute a nonce; the proposer stores first.
+// is stored or contacted. Both contribute a nonce; the proposer stores first,
+// and the acceptor's write is acknowledged before either reports success. If
+// the peer's write fails, the proposer removes its own copy again.
 function proposePairing() {
   const session = active;
-  if (!session?.transfer || !canPair.value || pairingState.value === 'proposed' || pairingState.value === 'accepted') return;
+  if (!session?.transfer || !canPair.value || pairingBusy()) return;
   try {
-    pairingSetup = { tracker: trackerUrl(proposedTracker.value), proposer: pairingNonce() };
+    if (!selectedTracker.value.url) throw new Error(selectedTracker.value.error || 'Choose a tracker under Network settings → Connection discovery.');
+    pairingSetup = { tracker: selectedTracker.value.url, proposer: pairingNonce() };
     session.transfer.sendPairing({ step: 'propose', tracker: pairingSetup.tracker, nonce: pairingSetup.proposer });
     pairingState.value = 'proposed'; pairingError.value = '';
   } catch (err) { pairingError.value = asError(err).message; }
@@ -551,7 +587,7 @@ async function receivePairing(session: Session, message: Record<string, unknown>
   if (active !== session) return;
   try {
     if (message.step === 'propose') {
-      if (pairingState.value === 'proposed' || pairingState.value === 'accepted') throw new Error('You both proposed reconnect at once. Let one person set it up.');
+      if (pairingBusy()) throw new Error('You both proposed reconnect at once. Let one person set it up.');
       if (!canPair.value) {
         session.transfer?.sendPairing({ step: 'decline' });
         throw new Error('Your peer proposed tracker reconnect, but this connection has not remembered their device.');
@@ -563,17 +599,43 @@ async function receivePairing(session: Session, message: Record<string, unknown>
       setup.acceptor = parseNonce(message.nonce);
       const key = await derivePairingKey(session, setup, true);
       if (active !== session || pairingSetup !== setup) return;
-      storePairing(session, setup.tracker, key);
+      pairingState.value = 'saving';
+      await storePairing(session, setup, key);
+      if (active !== session || pairingSetup !== setup) return;
       session.transfer?.sendPairing({ step: 'done' });
-      pairingState.value = 'done';
+      pairingState.value = 'awaiting-stored';
     } else if (message.step === 'done' && pairingState.value === 'accepted' && pairingSetup?.key) {
-      storePairing(session, pairingSetup.tracker, pairingSetup.key);
-      pairingState.value = 'done';
-    } else if (message.step === 'decline') {
-      if (pairingState.value === 'proposed' || pairingState.value === 'accepted') pairingError.value = 'Your peer declined tracker reconnect.';
+      const setup = pairingSetup;
+      const key = setup.key!;
+      pairingState.value = 'saving';
+      await storePairing(session, setup, key);
+      if (active !== session || pairingSetup !== setup) return;
+      session.transfer?.sendPairing({ step: 'stored' });
+      pairingState.value = 'done'; pairingConfirmed.value = true;
+    } else if (message.step === 'stored' && pairingState.value === 'awaiting-stored' && pairingSetup) {
+      pairingState.value = 'done'; pairingConfirmed.value = true;
+    } else if (message.step === 'error') {
+      // Without a setup in progress, this side already reported its own error.
+      const setup = pairingSetup;
+      if (!setup) return;
       pairingState.value = ''; pairingSetup = null;
+      pairingError.value = 'Your peer could not finish reconnect setup. Check their browser storage and try again.';
+      if (setup.stored) {
+        try { await props.saveReconnect(null); }
+        catch (err) { pairingError.value = `Your peer could not finish reconnect setup, and turning it off here failed too: ${asError(err).message}`; }
+      }
+    } else if (message.step === 'decline') {
+      if (pairingBusy()) pairingError.value = 'Your peer declined tracker reconnect.';
+      pairingState.value = ''; pairingSetup = null;
+    } else if (message.step === 'check') {
+      await receivePairingCheck(session, parseCheck(message.value));
     } else throw new Error('Unexpected reconnect setup message.');
-  } catch (err) { if (active === session) { pairingState.value = ''; pairingSetup = null; pairingError.value = asError(err).message; } }
+  } catch (err) { if (active === session) {
+    if (pairingSetup && message.step !== 'error') {
+      try { session.transfer?.sendPairing({ step: 'error' }); } catch { /* the session ended */ }
+    }
+    pairingState.value = ''; pairingSetup = null; pairingError.value = asError(err).message;
+  } }
 }
 async function acceptFile() {
   const session = active, destination = receiveMethod.value;
@@ -641,7 +703,7 @@ onBeforeUnmount(() => { stopAttempt(); dispose(); revokeDownload(); clearTimeout
     <DeviceSettings ref="devices" :paired="connection.peerKey" :remember="connection.rememberDevice" :reconnect="connection.reconnect ? trackerHost(connection.reconnect.trackers[0]!) : ''" :disabled="busy || connected" @update="emit('update', $event)" />
     <details class="config-details">
       <summary>Network settings</summary>
-      <NetworkSettings v-model="settings" :disabled="busy || connected" :managed-credentials="managedCredentials" />
+      <NetworkSettings v-model="settings" v-model:discovery="discovery" :disabled="busy || connected" :managed-credentials="managedCredentials" :default-tracker="defaultTracker" />
     </details>
     <template v-if="connection.reconnect && !connected">
       <button class="primary" :disabled="busy" @click="reconnect">Reconnect</button>
@@ -707,13 +769,18 @@ onBeforeUnmount(() => { stopAttempt(); dispose(); revokeDownload(); clearTimeout
           <button @click="declinePairing">Decline</button>
         </div>
       </template>
+      <p v-else-if="pairingState === 'saving'" class="status" role="status">Saving reconnect settings…</p>
+      <p v-else-if="pairingState === 'awaiting-stored'" class="status" role="status">Waiting for your peer to save reconnect settings…</p>
       <p v-else-if="pairingState === 'proposed' || pairingState === 'accepted'" class="status" role="status">Waiting for your peer to confirm…</p>
-      <p v-else-if="pairingState === 'done'" class="status" role="status">Reconnect is set up. Next time, both people open {{ connection.name }} and press Reconnect.</p>
+      <p v-else-if="pairingState === 'done'" class="status" role="status">Reconnect is set up on both devices. Next time, both people open {{ connection.name }} and press Reconnect.</p>
       <template v-else>
-        <p class="status">Next time, both people press Reconnect instead of exchanging codes. A WebTorrent tracker introduces your browsers: it sees IP addresses and timing, not files or codes. Your peer confirms the tracker first.</p>
-        <label class="step" for="tracker-url">Tracker address</label>
-        <input id="tracker-url" v-model="proposedTracker" class="stun-input" placeholder="wss://tracker.example" autocomplete="off" spellcheck="false" />
-        <button :disabled="!proposedTracker.trim()" @click="proposePairing">{{ connection.reconnect ? 'Set up reconnect again' : 'Set up reconnect' }}</button>
+        <p v-if="connection.reconnect" class="status">Reconnect through <strong>{{ trackerHost(connection.reconnect.trackers[0]!) }}</strong> is set up{{ pairingConfirmed ? ' on both devices' : '' }}.</p>
+        <template v-if="selectedTracker.url">
+          <p class="status">Next time, both people press Reconnect instead of exchanging codes. <strong>{{ trackerHost(selectedTracker.url) }}</strong> introduces your browsers: it sees IP addresses and timing, not files or codes. Your peer confirms the tracker first.</p>
+          <button @click="proposePairing">{{ connection.reconnect ? 'Set up reconnect again' : 'Set up reconnect' }}</button>
+        </template>
+        <p v-else-if="selectedTracker.error" class="error">{{ selectedTracker.error }} Fix the tracker under Network settings → Connection discovery.</p>
+        <p v-else-if="!connection.reconnect" class="status">To reconnect without exchanging codes next time, choose a tracker under Network settings → Connection discovery.</p>
       </template>
       <p v-if="pairingError" class="error" role="alert">{{ pairingError }}</p>
     </section>
