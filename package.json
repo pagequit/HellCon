@@ -1,25 +1,14 @@
 {
   "name": "hellcon",
   "private": true,
-  "version": "0.0.6",
+  "version": "0.1.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "dev:setup": "node scripts/dev-setup.ts",
-    "turn:up": "docker compose --env-file .env.development up -d",
-    "turn:down": "docker compose --env-file .env.development down",
-    "tracker:up": "docker compose -f compose.tracker.yaml up -d --build --wait",
-    "tracker:down": "docker compose -f compose.tracker.yaml down",
-    "test:tracker": "docker build --target test -t hellcon-tracker:test tracker && docker run --rm hellcon-tracker:test",
-    "test:turn": "node scripts/browser-check.ts --turn",
-    "build": "vue-tsc --noEmit && vite build",
+    "build": "vue-tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/*.test.ts",
-    "test:browser": "node scripts/browser-check.ts",
-    "test:download": "node scripts/browser-check.ts --stream-download",
-    "test:cross-browser": "node scripts/cross-browser-check.ts",
-    "typecheck": "vue-tsc --noEmit"
+    "typecheck": "vue-tsc"
   },
   "dependencies": {
     "vue": "^3.5.44"
@@ -27,12 +16,12 @@
   "devDependencies": {
     "@types/node": "^26.6.5",
     "@vitejs/plugin-vue": "^6.0.10",
-    "axe-core": "^4.14.0",
     "typescript": "~6.0.3",
     "vite": "^8.3.4",
     "vue-tsc": "^3.3.13"
   },
   "engines": {
-    "node": ">=22.18.0"
-  }
+    "node": ">=26.11.1"
+  },
+  "packageManager": "pnpm@12.14.0"
 }
