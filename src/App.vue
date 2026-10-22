@@ -24,12 +24,10 @@ const receiveCode = ref('');
 
 const check = ref<Check>();
 const confirmSend = ref<() => void>();
-const download = ref<{ name: string; url: string }>();
 const log = ref<string[]>([]);
 
 const events: Events = {
   log: (message) => log.value.push(`${new Date().toISOString().slice(11, 23)} ${message}`),
-  file: (name, url) => (download.value = { name, url }),
   check: (result, confirm) => {
     check.value = result;
     confirmSend.value = confirm;
@@ -115,8 +113,6 @@ function onReceive() {
       <output id="check-remote">{{ check.remote }}</output>. The other side must show the same two codes swapped.
       <button v-if="confirmSend" id="confirm" @click="onConfirm">Codes match, send</button>
     </p>
-
-    <p v-if="download"><a id="download" :href="download.url" :download="download.name">{{ download.name }}</a></p>
 
     <h2>Log</h2>
     <pre id="log">{{ log.join('\n') }}</pre>
