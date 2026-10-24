@@ -13,6 +13,7 @@ import {
   type BrowserType,
   type Page,
   type WebSocket as PageSocket,
+  type WebSocketRoute,
 } from '@playwright/test';
 import { build, createServer, preview, type ViteDevServer } from 'vite';
 
@@ -686,6 +687,51 @@ for (const name of Object.keys(BROWSERS)) {
     });
   });
 
+  // Trackers that keep the socket open but turn the announcement down used to leave both sides waiting.
+  test(`tracker: ${name} reports trackers that reject the announcement`, async () => {
+    const [sender, receiver] = await Promise.all([open(name), open(name)]);
+    const trackers = await Promise.all(
+      [sender, receiver].map((page) => mockTrackers(page, () => ({ 'failure reason': 'not here' }))),
+    );
+    const rejected = /^no tracker accepted it \(wss:\S+: not here; wss:\S+: not here\), check the list under Servers/;
+
+    await withLogs(sender, receiver, async () => {
+      await sender.setInputFiles('input[type=file]', await payload(randomBytes(1000)));
+      await sender.click('#share');
+      await expect(sender.locator('#send-error')).toHaveText(rejected);
+      await receiver.fill('#receive-code', (await sender.locator('#send-code').textContent())!);
+      await receiver.click('#receive');
+      await expect(receiver.locator('#receive-error')).toHaveText(rejected);
+      await expect.poll(() => trackers.map(({ sockets, open }) => [sockets.length, open])).toEqual([[2, 0], [2, 0]]);
+    });
+  });
+
+  // Anyone with the code can send offers no browser can parse, as many as they like. The share lets
+  // go of each one's connection and keeps using the tracker.
+  test(`tracker: ${name} sender keeps nothing of repeated unusable offers`, async () => {
+    const sender = await open(name, { init: countAbortListeners });
+    const trackers = await mockTrackers(sender, ({ info_hash }) => ({ action: 'announce', interval: 120, info_hash }));
+    const listeners = () => sender.evaluate(() => (window as unknown as { abortListeners: () => number }).abortListeners());
+    const unusable = async () => (await log(sender))!.match(/unusable offer/g)?.length ?? 0;
+
+    await withLogs(sender, sender, async () => {
+      await sender.setInputFiles('input[type=file]', await payload(randomBytes(1000)));
+      await sender.click('#share');
+      await expect.poll(() => trackers.sockets.length).toBe(2);
+      for (let offers = 1; offers <= 25; offers++) {
+        trackers.sockets[0]!.send(garbageOffer());
+        await expect.poll(unusable).toBe(offers);
+        // Once it accepted the announcement, a failure only concerns that one message.
+        if (offers === 1) trackers.sockets[0]!.send(JSON.stringify({ 'failure reason': 'slow down' }));
+      }
+      await expect(sender.locator('#log')).toContainText(': slow down');
+      await expect(sender.locator('#log')).not.toContainText('rejected by');
+      await expect(sender.locator('#send-error')).toHaveCount(0);
+      // One per tracker socket, none for the closed connections.
+      expect(await listeners()).toBe(2);
+    });
+  });
+
   // A peer that guessed the code, or got the same one by chance, takes the sender's turn first.
   test(`live check: ${name} sender shares on after a mismatch`, async () => {
     const [sender, intruder, receiver] = await Promise.all([open(name), open(name), open(name)]);
@@ -781,6 +827,48 @@ async function announceGarbage(code: string) {
     }),
   );
   return ws;
+}
+
+// Stands in for every tracker the page connects to from now on: reply answers each message the page
+// sends. The sockets let a test send what a tracker relays from other peers, open counts those the
+// page didn't close yet. They don't show up in sockets.
+async function mockTrackers(page: Page, reply: (msg: Record<string, unknown>) => object) {
+  const trackers = { sockets: [] as WebSocketRoute[], open: 0 };
+  await page.routeWebSocket(/^wss:/, (ws) => {
+    trackers.sockets.push(ws);
+    trackers.open++;
+    ws.onMessage((data) => ws.send(JSON.stringify(reply(JSON.parse(String(data))))));
+    ws.onClose(() => trackers.open--);
+  });
+  return trackers;
+}
+
+// What a tracker relays from a receiver: an offer no browser can parse.
+const garbageOffer = () =>
+  JSON.stringify({
+    action: 'announce',
+    peer_id: randomBytes(20).toString('latin1'),
+    offer_id: randomBytes(20).toString('latin1'),
+    offer: { type: 'offer', sdp: 'garbage' },
+  });
+
+// Init script: window.abortListeners() counts the abort listeners on every signal. A session's signal
+// holds one for each thing it still has to close. It runs in the hidden frames too, only the app's
+// own window counts.
+function countAbortListeners() {
+  if (window !== window.top) return;
+  const listeners = new Set<unknown>();
+  const { addEventListener, removeEventListener } = EventTarget.prototype;
+  const signal = AbortSignal.prototype as EventTarget;
+  signal.addEventListener = function (this: AbortSignal, ...args: Parameters<EventTarget['addEventListener']>) {
+    if (args[0] === 'abort') listeners.add(args[1]);
+    addEventListener.apply(this, args);
+  };
+  signal.removeEventListener = function (this: AbortSignal, ...args: Parameters<EventTarget['removeEventListener']>) {
+    if (args[0] === 'abort') listeners.delete(args[1]);
+    removeEventListener.apply(this, args);
+  };
+  (window as unknown as { abortListeners: () => number }).abortListeners = () => listeners.size;
 }
 
 for (const name of Object.keys(BROWSERS)) {

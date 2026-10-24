@@ -61,10 +61,18 @@ export type ReceiveEvents = Events & {
 // Every export runs one session until its signal aborts: then it closes the connections and tracker
 // sockets it opened, starts nothing new and calls no more events. A new session doesn't touch an old one.
 
-// Closes it once the session ends, right away if it already did.
+// Closes it once the session ends, right away if it already did. Closing it earlier lets go of it, else
+// the session would keep every connection a rejected or failed peer left behind until it ends.
 function own<T extends { close: () => void }>(signal: AbortSignal, resource: T) {
-  if (signal.aborted) resource.close();
-  else signal.addEventListener('abort', () => resource.close(), { once: true });
+  const closeResource = resource.close.bind(resource);
+  // Without the abort event, WebSocket.close() would take it for a close code and throw.
+  const close = () => closeResource();
+  if (signal.aborted) close();
+  else signal.addEventListener('abort', close, { once: true });
+  resource.close = () => {
+    signal.removeEventListener('abort', close);
+    close();
+  };
   return resource;
 }
 
@@ -229,6 +237,7 @@ async function sendFile(
   const stop = (error?: string) => {
     if (stopped) return;
     stopped = true;
+    signal.removeEventListener('abort', abort);
     if (error) events.error(error);
     pc.close();
     wake();
@@ -255,7 +264,8 @@ async function sendFile(
   channel.addEventListener('close', lost);
   pc.addEventListener('connectionstatechange', () => pc.connectionState === 'failed' && lost());
   channel.addEventListener('bufferedamountlow', () => wake());
-  signal.addEventListener('abort', () => stop(), { once: true });
+  const abort = () => stop();
+  signal.addEventListener('abort', abort, { once: true });
   // Also false once the channel closes, its close event may still be on the way.
   const open = () => !stopped && channel.readyState === 'open';
 
@@ -382,7 +392,6 @@ function receiveFile(
     channel.close();
     events.error(`download failed: ${reason}`);
   }
-  signal.addEventListener('abort', () => fail('stopped'), { once: true });
 
   function startDownload() {
     worker = holdWorker().then(({ frame, worker }) => {
@@ -442,8 +451,11 @@ function receiveFile(
   }
 
   function download() {
-    if (downloading || ended) return;
+    if (downloading || ended || signal.aborted) return;
     downloading = true;
+    // Until then closing the connection is all there is to stop, the session does that. Only one
+    // download per session, so this never piles up.
+    signal.addEventListener('abort', () => fail('stopped'), { once: true });
     handshake.start();
     events.log(`receiving ${meta!.name}`);
     events.progress(0, meta!.size);
@@ -545,10 +557,10 @@ export async function answerOffer(offer: string, events: ReceiveEvents, signal: 
   return btoa(pc.localDescription!.sdp);
 }
 
-const NO_TRACKER = 'no tracker reachable, check the list under Servers and try again';
-
-// A socket to the tracker at url, closed with the session. Messages arrive parsed, a tracker's failure
-// reason is only logged. lost runs once it closed without close() being called, e.g. unreachable.
+// A socket to the tracker at url, closed with the session. Messages arrive parsed. A failure reason
+// before anything else rejects the announcement, the tracker is no use then and its socket closes, a
+// later one only concerns that message and is logged. lost runs once it closed without close() being
+// called: unreachable, lost or rejected.
 function trackerSocket(
   url: string,
   signal: AbortSignal,
@@ -558,30 +570,51 @@ function trackerSocket(
 ) {
   const ws = own(signal, new WebSocket(url));
   let opened = false;
+  let accepted = false;
   let closed = false;
-  ws.addEventListener('open', () => (opened = true));
-  ws.addEventListener('message', ({ data }) => {
-    const msg = parse(data);
-    if (typeof msg?.['failure reason'] === 'string') events.log(`${url}: ${msg['failure reason']}`);
-    else if (msg) message(msg);
-  });
-  ws.addEventListener('close', () => {
+  const end = (reason: string) => {
     if (closed) return;
     closed = true;
-    events.log(opened ? `lost ${url}` : `${url} unreachable`);
+    // Already closed unless rejected, this only lets go of it.
+    ws.close();
+    events.log(reason);
     lost();
-  });
-  return {
+  };
+  const tracker = {
     ws,
+    // What the tracker answered, if it rejected the announcement.
+    rejected: undefined as string | undefined,
     alive: () => !closed,
     close: () => {
       closed = true;
       ws.close();
     },
   };
+  ws.addEventListener('open', () => (opened = true));
+  ws.addEventListener('message', ({ data }) => {
+    const msg = parse(data);
+    const failure = msg?.['failure reason'];
+    if (typeof failure !== 'string') {
+      if (!msg) return;
+      accepted = true;
+      return message(msg);
+    }
+    if (accepted) return events.log(`${url}: ${failure}`);
+    tracker.rejected = `${url}: ${failure.slice(0, 200)}`;
+    end(`rejected by ${tracker.rejected}`);
+  });
+  ws.addEventListener('close', () => end(opened ? `lost ${url}` : `${url} unreachable`));
+  return tracker;
 }
 
 type Tracker = ReturnType<typeof trackerSocket>;
+
+// Once none of the trackers is left: what the user can do about it, and why if any rejected.
+function noTracker(trackers: (Tracker | undefined)[]) {
+  const rejected = trackers.flatMap((tracker) => tracker?.rejected ?? []);
+  const reason = rejected.length ? `no tracker accepted it (${rejected.join('; ')})` : 'no tracker reachable';
+  return `${reason}, check the list under Servers and try again`;
+}
 
 // Tracker signaling (optional): sender joins the swarm on every tracker and answers one offer at a
 // time. Until a receiver passed the security check, the next one gets its turn: a peer that guessed
@@ -604,7 +637,7 @@ export async function sendViaTracker(file: File, events: Events, signal: AbortSi
   function next() {
     busy = false;
     if (signal.aborted) return;
-    if (stranded()) return events.error(NO_TRACKER);
+    if (stranded()) return events.error(noTracker(trackers));
     events.log('waiting for the next receiver');
     const offer = waiting;
     waiting = undefined;
@@ -671,7 +704,7 @@ export async function sendViaTracker(file: File, events: Events, signal: AbortSi
         if (busy) waiting = () => answer(tracker.ws, url, offer);
         else answer(tracker.ws, url, offer);
       },
-      () => stranded() && events.error(NO_TRACKER),
+      () => stranded() && events.error(noTracker(trackers)),
     );
     tracker.ws.onopen = () => {
       announce(tracker.ws, hash, peerId, { left: 0, event: 'started' });
@@ -760,7 +793,9 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
           },
           () => {
             entry.lost = true;
-            if (!isConnected && !started && [...offers.values()].every((other) => other.lost)) events.error(NO_TRACKER);
+            if (!isConnected && !started && [...offers.values()].every((other) => other.lost)) {
+              events.error(noTracker([...offers.values()].map((other) => other.tracker)));
+            }
           },
         );
         entry.tracker = tracker;
