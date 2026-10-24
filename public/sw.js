@@ -23,7 +23,10 @@ function open(id, { name, size }, port) {
         if (chunk) {
           download.read += chunk.byteLength;
           // Every MiB, src/core.ts forwards it to the sender for its flow control window.
-          if (download.read - download.reported >= 2 ** 20) port.postMessage((download.reported = download.read));
+          if (download.read - download.reported >= 2 ** 20) {
+            download.reported = download.read;
+            port.postMessage(download.read);
+          }
           return controller.enqueue(chunk);
         }
         controller.close();
@@ -41,7 +44,10 @@ function open(id, { name, size }, port) {
   downloads.set(id, download);
 
   // RFC 8187 encoding, which leaves nothing in the name that could end the header value.
-  const encoded = encodeURIComponent(name.toWellFormed()).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16)}`);
+  const encoded = encodeURIComponent(name.toWellFormed()).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16)}`,
+  );
   const headers = {
     'Content-Type': 'application/octet-stream',
     'Content-Length': String(size),
@@ -72,7 +78,10 @@ self.addEventListener('message', ({ data, ports: [port] }) => {
 self.addEventListener('fetch', (event) => {
   const id = new URL(event.request.url).pathname.split('/').pop();
   // download/ itself is the empty page src/core.ts keeps open to hold this worker during a transfer.
-  if (!id) return event.respondWith(new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }));
+  if (!id)
+    return event.respondWith(
+      new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+    );
   const response = responses.get(id);
   responses.delete(id);
   event.respondWith(response ?? new Response('download expired', { status: 404 }));

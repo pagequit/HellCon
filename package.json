@@ -9,6 +9,8 @@
     "build": "vue-tsc && vite build",
     "preview": "vite preview",
     "typecheck": "vue-tsc",
+    "lint": "biome check",
+    "format": "biome check --write",
     "test": "playwright test",
     "test:install": "playwright install chromium firefox",
     "test:large": "LARGE=1 playwright test -g large"
@@ -17,6 +19,7 @@
     "vue": "^3.5.44"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.5.15",
     "@playwright/test": "^1.64.1",
     "@types/node": "^26.6.5",
     "@vitejs/plugin-vue": "^6.0.10",
