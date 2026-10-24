@@ -246,6 +246,11 @@ button:disabled {
   user-select: all;
 }
 
+#send-code[data-expired] {
+  text-decoration: line-through;
+  user-select: none;
+}
+
 /* Copy buttons, secondary next to the value they copy */
 
 [data-copy] {

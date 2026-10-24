@@ -6,7 +6,7 @@ size limit: the file goes directly to the other person and is never stored on a 
 ## How to send a file
 
 1. **Sender:** open HellCon, drop a file onto the Send card and click **Share via tracker**. You get
-   an 8 character code. Tell it to the receiver.
+   an 8 character code. Tell it to the receiver, it works for 6 minutes.
 2. **Receiver:** open HellCon, enter the code under Receive and click **Receive**.
 3. **Both:** compare the security check (see below) and click **Codes match**.
 4. **Receiver:** you now see the file's name and size. Click **Download** to save it.

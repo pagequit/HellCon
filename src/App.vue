@@ -8,6 +8,7 @@ import {
   receiveViaTracker,
   sendViaTracker,
   settings as coreSettings,
+  TRACKER_WAIT,
   type Check,
   type Events,
   type Incoming,
@@ -80,6 +81,10 @@ const file = ref<File>();
 const offer = ref('');
 const answerInput = ref('');
 const sendCode = ref('');
+// Until when a receiver can find the share with its code, the time shown and whether it passed.
+const sendUntil = ref('');
+const sendExpired = ref(false);
+let sendTimer: number | undefined;
 
 const offerInput = ref('');
 const answer = ref('');
@@ -162,6 +167,8 @@ function begin(on: 'send' | 'receive') {
   incoming.value = undefined;
   received.value = undefined;
   sendCode.value = '';
+  sendExpired.value = false;
+  clearTimeout(sendTimer);
   offer.value = '';
   answer.value = '';
   acceptAnswer = undefined;
@@ -223,8 +230,14 @@ async function onCreateAnswer() {
 async function onShare() {
   const signal = begin('send');
   const code = await attempt(signal, sendViaTracker(file.value!, sendEvents, signal));
-  if (code) sendCode.value = code;
+  if (!code) return;
+  sendCode.value = code;
+  sendUntil.value = new Date(Date.now() + TRACKER_WAIT).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  sendTimer = window.setTimeout(() => (sendExpired.value = true), TRACKER_WAIT);
 }
+
+// Also once the share failed, every error on the tracker ends it.
+const codeGone = computed(() => sendExpired.value || !!error.value);
 
 function onReceive() {
   const signal = begin('receive');
@@ -285,10 +298,13 @@ function onReceive() {
         <h3>Tracker</h3>
         <button id="share" :disabled="!file || !settings.trackers.length" @click="onShare">Share via tracker</button>
         <template v-if="sendCode">
-          <label for="send-code">Code, give this to the receiver:</label>
+          <label v-if="codeGone" for="send-code">Code, no longer valid:</label>
+          <label v-else for="send-code">Code, give this to the receiver, valid until {{ sendUntil }}:</label>
           <div role="group">
-            <output id="send-code">{{ sendCode }}</output>
-            <button id="copy-send-code" data-copy @click="onCopy(sendCode)">{{ copied === sendCode ? 'Copied' : 'Copy' }}</button>
+            <output id="send-code" :data-expired="codeGone || undefined">{{ sendCode }}</output>
+            <button id="copy-send-code" data-copy :disabled="codeGone" @click="onCopy(sendCode)">
+              {{ copied === sendCode ? 'Copied' : 'Copy' }}
+            </button>
           </div>
         </template>
       </section>
