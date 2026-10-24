@@ -48,7 +48,10 @@ h1, h2, h3, h4, h5, h6 {
 
   --color-primary: #5865f2;
   --color-primary-hover: #4752c4;
+  --color-on-primary: #fff;
   --color-secondary: #eb459e;
+  /* The secondary is too dark for text on the surfaces, this one keeps 4.5:1 */
+  --color-secondary-text: #f278b7;
   --color-success: #23a559;
 
   --color-bg: #313338;
@@ -82,7 +85,7 @@ body {
 
 /* Layout */
 
-header, main {
+header, main, footer {
   max-width: 64rem;
   margin-inline: auto;
   padding-inline: var(--space-4);
@@ -175,6 +178,10 @@ input, textarea {
 
 input:focus, textarea:focus {
   border-color: var(--color-secondary);
+}
+
+/* Text fields show focus with their border, everything else, the switch too, with :focus-visible */
+input:not([type='checkbox'], [type='file']):focus-visible, textarea:focus-visible {
   outline: none;
 }
 
@@ -195,7 +202,7 @@ button {
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: var(--color-primary);
-  color: var(--color-text);
+  color: var(--color-on-primary);
   font-weight: 500;
   cursor: pointer;
   transition: background-color var(--transition);
@@ -223,7 +230,7 @@ button:disabled {
 
 /* The tracker code on both sides. The sender's is read only like an input, one click selects it. */
 #send-code, #receive-code {
-  color: var(--color-secondary);
+  color: var(--color-secondary-text);
   font-family: ui-monospace, monospace;
   font-size: var(--text-lg);
   font-weight: 600;
@@ -245,6 +252,7 @@ button:disabled {
   padding: var(--space-1) var(--space-3);
   background: transparent;
   border-color: var(--color-border);
+  color: var(--color-text);
   font-size: var(--text-sm);
 }
 
@@ -322,7 +330,16 @@ label strong, #incoming strong {
   overflow-wrap: anywhere;
 }
 
-/* Progress, below the file on both sides */
+/* Progress and what went wrong, below the file on both sides */
+
+article > p[role='alert'] {
+  font-size: var(--text-sm);
+  color: var(--color-secondary-text);
+}
+
+article > p[role='alert']::first-letter {
+  text-transform: uppercase;
+}
 
 p:has(> progress) {
   display: flex;
@@ -405,23 +422,23 @@ label:has([role='switch']) {
 
 /* Security check callout */
 
-[role='alert'] {
+aside {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
   padding: var(--space-4) var(--space-6);
-  background: color-mix(in srgb, var(--color-secondary) 10%, var(--color-surface));
+  background: color-mix(in srgb, var(--color-secondary) 8%, var(--color-surface));
   border: 1px solid var(--color-secondary);
   border-radius: var(--radius);
 }
 
-[role='alert'] p {
+aside p {
   flex: 1 1 100%;
 }
 
 /* Monospaced in a grid, so both codes line up byte by byte */
-[role='alert'] dl {
+aside dl {
   flex: 1 1 auto;
   display: grid;
   grid-template-columns: auto auto;
@@ -429,29 +446,60 @@ label:has([role='switch']) {
   column-gap: var(--space-3);
 }
 
-[role='alert'] dt {
+aside dt {
   color: var(--color-text-muted);
 }
 
-[role='alert'] div {
+aside div {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
 }
 
-[role='alert'] button + button {
+aside button + button {
   background: transparent;
   border-color: var(--color-border);
+  color: var(--color-text);
 }
 
-[role='alert'] button + button:hover {
+aside button + button:hover {
   background: var(--color-border);
 }
 
 output {
-  color: var(--color-secondary);
+  color: var(--color-secondary-text);
   font-family: ui-monospace, monospace;
   font-weight: 600;
+}
+
+/* Source link, quiet below everything */
+
+footer {
+  padding-bottom: var(--space-6);
+}
+
+footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
+  text-decoration: none;
+  transition: color var(--transition);
+}
+
+footer a:hover {
+  color: var(--color-text);
+}
+
+footer img {
+  filter: grayscale(1);
+  opacity: 0.6;
+  transition: opacity var(--transition);
+}
+
+footer a:hover img {
+  opacity: 0.9;
 }
 
 /* Servers */
