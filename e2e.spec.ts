@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { createSocket, type Socket } from 'node:dgram';
 import { createReadStream } from 'node:fs';
 import { open as openFile, readFile, writeFile } from 'node:fs/promises';
@@ -968,7 +968,7 @@ async function announceGarbage(code: string) {
   ws.send(
     JSON.stringify({
       action: 'announce',
-      info_hash: binary(createHash('sha1').update(`hellcon:${code}`).digest()),
+      info_hash: binary(pbkdf2Sync(code, 'hellcon', 600_000, 20, 'sha256')),
       peer_id: binary(randomBytes(20)),
       numwant: 1,
       uploaded: 0,
