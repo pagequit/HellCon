@@ -126,8 +126,10 @@ function announce(peer, msg) {
     }
   }
 
+  // complete counts the seeders, HellCon's receiver moves on to its next tracker without one.
   if (peer.ws.readyState === peer.ws.OPEN) {
-    send(peer, { action: 'announce', interval: INTERVAL, info_hash: hash });
+    const complete = [...swarm.values()].filter((other) => other.seeder).length;
+    send(peer, { action: 'announce', interval: INTERVAL, info_hash: hash, complete });
   }
 }
 

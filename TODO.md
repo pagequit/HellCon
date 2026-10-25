@@ -1,21 +1,5 @@
 # TODO
 
-## Server at pagequit.net
-
-`backend/` holds both servers, tested locally: a real transfer Chromium to Firefox through only them,
-and the tracker's limits one by one. Left to do on the server:
-
-- Replace the running coturn with `backend/compose.yaml`. coturn 4.18 has the admin CLI, DTLS, the
-  RFC 3489 MAPPED-ADDRESS and the software attribute off by default, the `--no-` options for them are
-  gone. Set `ORIGINS` in `backend/.env`, and `CADDY_NETWORK` if Caddy's network isn't `caddy`.
-- Add `tracker.pagequit.net` to Caddy and DNS (A record, like `stun.pagequit.net`).
-- Check that the logs hold no client addresses: transfer once, then
-  `docker compose logs | grep <your IP>` should stay empty.
-- Then put `wss://tracker.pagequit.net` first in `DEFAULT_TRACKERS` and keep the public trackers as
-  fallbacks.
-- coturn doesn't rate limit STUN requests. A response is about as big as the request, so it's a weak
-  amplifier. If it gets abused, an nftables `limit` on the UDP port would help.
-
 ## Ideas
 
 - Resume interrupted transfers: the receiver already reports how much the download manager has
@@ -40,6 +24,6 @@ and the tracker's limits one by one. Left to do on the server:
   happens again.
 
 - `boundary: chromium sends an empty file` timed out in the first two full runs after `backend/`'s
-  tests were added (2026-10-25), with empty logs on both sides. It passed alone 8 times, and in 5
+  tests were added (2026-10-25), with empty logs on both sides. It passed alone 8 times, and in 7
   full runs since, one of them with a cold Vite cache. The suite without the new tests passed 4
   times. Not reproduced, cause unknown.

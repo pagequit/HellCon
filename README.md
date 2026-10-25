@@ -69,9 +69,11 @@ networks, a direct connection may not be possible.
 ## Privacy
 
 - The file only goes to the person you connected with.
-- That person learns your IP address, as with any direct connection. The tracker and the STUN
-  servers see it too, from the request itself. Nobody without the code learns it through the
-  tracker.
+- That person learns your IP address, as with any direct connection. One STUN server and one or a
+  few trackers see it too, from the request itself. HellCon tries the STUN servers in order and
+  sticks with the first that answers. The sender stays on the first tracker that accepts it. The
+  receiver goes down the list until it finds the sender, and the trackers it passes keep its
+  encrypted offer. Nobody without the code learns your address through a tracker.
 - Settings (STUN on or off, your server lists) are kept in your browser only.
 - Whoever hosts HellCon serves the code that runs in your browser. If you'd rather not trust that,
   host your own (below).
@@ -80,8 +82,9 @@ networks, a direct connection may not be possible.
 
 Under **Servers** you can change which STUN servers and trackers your browser uses, one address per
 line. Any WebTorrent compatible tracker works, including one you run yourself. **Reset to defaults**
-brings back the original lists. Both sides must use at least one tracker in common to find each
-other.
+brings back the original lists. The order matters: the sender stays on the first tracker that
+works, the receiver tries them in order until it finds the sender. Both lists must contain that
+tracker.
 
 ## Host your own
 

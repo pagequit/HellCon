@@ -107,14 +107,30 @@ test('refuses connections from other origins', async () => {
   expect(await open({ origin: '' })).toBeUndefined();
 });
 
-test('acknowledges an announce with the interval only', async () => {
+test('acknowledges an announce with the interval and the seeders only', async () => {
   const client = await open();
   const hash = id();
   expect(await announce(client, { info_hash: hash, peer_id: id(), left: 0 })).toEqual({
     action: 'announce',
     interval: 60,
     info_hash: hash,
+    complete: 1,
   });
+});
+
+test('counts the seeders of the swarm in complete', async () => {
+  const hash = id();
+  const receiver = { ...(await open()), id: id() };
+  const seeders = async () => (await announce(receiver, { info_hash: hash, peer_id: receiver.id, left: 1 })).complete;
+  expect(await seeders()).toBe(0);
+  // Another swarm's sender doesn't count.
+  await announce(await open(), { info_hash: id(), peer_id: id(), left: 0 });
+  const sender = { ...(await open()), id: id() };
+  await announce(sender, { info_hash: hash, peer_id: sender.id, left: 0 });
+  expect(await seeders()).toBe(1);
+  // Gone once the tracker saw the connection close, which may be after the client did.
+  sender.ws.close();
+  await expect.poll(seeders).toBe(0);
 });
 
 test('forwards an offer to the sender only, rebuilt from its checked fields', async () => {
