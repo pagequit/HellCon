@@ -57,11 +57,6 @@
 
 ## Ideas
 
-- Let the code confirm the connection instead of the user: both sides derive a second key from the
-  code and send an HMAC over both DTLS fingerprints. An interposer without the code can't forge it,
-  so the manual comparison and a careless confirm would no longer matter. Changes the protocol and
-  the check UI, WebCrypto is enough.
-
 - Resume interrupted transfers: the receiver already reports how much the download manager has
   read (`{ read }`), which is where a new connection could continue. The browser can't append to a
   finished or failed download though, so a resume would have to start a new one.
