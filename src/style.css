@@ -136,9 +136,16 @@ main {
   padding-bottom: var(--space-8);
 }
 
+main > p,
 main > aside,
 main > details {
   grid-column: 1 / -1;
+}
+
+/* Note while no STUN server would be used, quiet above the cards */
+#no-stun {
+  font-size: var(--text-sm);
+  color: var(--color-text-muted);
 }
 
 /* Cards */

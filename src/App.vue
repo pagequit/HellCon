@@ -263,6 +263,12 @@ function onReceive() {
   </header>
 
   <main>
+    <p v-if="!settings.stun" id="no-stun" role="note">
+      STUN is off: only devices on the same network or VPN can connect.
+    </p>
+    <p v-else-if="!settings.stunServers.length" id="no-stun" role="note">
+      No STUN server under Servers: only devices on the same network or VPN can connect.
+    </p>
     <aside v-if="check" role="alert">
       <p>
         Security check: the other side must show the same two codes, swapped. Both sides confirm, nothing is transferred
