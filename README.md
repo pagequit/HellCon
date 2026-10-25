@@ -52,7 +52,9 @@ the browsers need two things:
 
 - **Finding each other.** The code puts both browsers into the same group on a public
   [WebTorrent](https://webtorrent.io/) tracker, which only passes the connection details back and
-  forth. It never sees the file. With the manual exchange you play the tracker yourself.
+  forth. They are encrypted with the code, so the tracker can't read them, and neither can anyone
+  else in the group without the code. It never sees the file. With the manual exchange you play the
+  tracker yourself.
 - **Reaching each other.** Most devices sit behind a router and don't know their public address.
   A STUN server tells them. With **Use STUN** turned off no STUN server is contacted, which works
   only on the same network or over a VPN.
@@ -68,7 +70,8 @@ networks, a direct connection may not be possible.
 
 - The file only goes to the person you connected with.
 - That person learns your IP address, as with any direct connection. The tracker and the STUN
-  servers see it too.
+  servers see it too, from the request itself. Nobody without the code learns it through the
+  tracker.
 - Settings (STUN on or off, your server lists) are kept in your browser only.
 - Whoever hosts HellCon serves the code that runs in your browser. If you'd rather not trust that,
   host your own (below).
