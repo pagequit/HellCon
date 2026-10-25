@@ -637,6 +637,54 @@ for (const name of Object.keys(BROWSERS)) {
     });
   });
 
+  // The proofs are genuine, made with the right key, only the fingerprints they cover give the man in
+  // the middle away. Whoever verifies first ends its connection, the other side may never get the
+  // proof then, but neither passes.
+  test(`check: ${name} both sides reject a man in the middle that relays the proofs`, async () => {
+    const [sender, receiver, middle] = await Promise.all([open(name), open(name), open(name, { init: middleman })]);
+    const [toSender, toReceiver] = await Promise.all([announces(sender), announces(receiver)]);
+
+    await withLogs(sender, receiver, async () => {
+      for (const page of [sender, receiver]) await page.uncheck('#stun');
+      await sender.setInputFiles('input[type=file]', await payload(randomBytes(1000)));
+      await sender.click('#share');
+      await receiver.fill('#receive-code', (await sender.locator('#send-code').textContent())!);
+      await receiver.click('#receive');
+      await interpose(middle, toSender, toReceiver);
+
+      await expect(sender.locator('#log')).toContainText('waiting for the next receiver', { timeout: 15_000 });
+      await expect(receiver.locator('#log')).toContainText('looking again', { timeout: 15_000 });
+      expect(await relayed(middle)).toBeGreaterThan(0);
+      expect(`${await log(sender)}${await log(receiver)}`).toContain(
+        'security check failed, the peer does not know the code',
+      );
+      for (const page of [sender, receiver]) {
+        expect(await log(page)).not.toContain('security check passed');
+        await expect(page.locator('#check-local')).toHaveCount(0);
+      }
+      expect(await log(sender)).not.toContain('offered');
+    });
+  });
+
+  test(`check: ${name} sender rejects its own proof sent back`, async () => {
+    const [sender, middle] = await Promise.all([open(name), open(name, { init: middleman })]);
+    const toSender = await announces(sender);
+
+    await withLogs(sender, sender, async () => {
+      await sender.uncheck('#stun');
+      await sender.setInputFiles('input[type=file]', await payload(randomBytes(1000)));
+      await sender.click('#share');
+      await interpose(middle, toSender);
+
+      await expect(sender.locator('#log')).toContainText('security check failed, the peer does not know the code', {
+        timeout: 15_000,
+      });
+      expect(await relayed(middle)).toBe(1);
+      expect(await log(sender)).not.toContain('security check passed');
+      expect(await log(sender)).not.toContain('offered');
+    });
+  });
+
   test(`protocol: ${name} receiver refuses an offer that isn't a file`, async () => {
     const [sender, receiver] = await Promise.all([open(name, { init: recordChannels }), open(name)]);
     const source = await payload(randomBytes(SIZE));
@@ -989,6 +1037,105 @@ function withholdProof() {
   };
 }
 
+type Middle = {
+  // Proofs that passed through.
+  relayed: number;
+  answer: (sdp: string) => Promise<string>;
+  offer: (reflect: boolean) => Promise<string>;
+  accept: (sdp: string) => Promise<void>;
+};
+
+// Init script for a man in the middle, driven by interpose: it answers the receiver's offer and
+// offers to the sender itself, with its own certificate towards each, and relays every message
+// between the two. With reflect it only connects to the sender and sends everything back. It runs
+// in the hidden frames too, only the app's own window counts.
+function middleman() {
+  if (window !== window.top) return;
+  type Side = 'sender' | 'receiver';
+  const channels: Partial<Record<Side, RTCDataChannel>> = {};
+  // What waits for that side's channel to open.
+  const queues: Record<Side, string[]> = { sender: [], receiver: [] };
+  const flush = (side: Side) => {
+    const channel = channels[side];
+    while (channel?.readyState === 'open' && queues[side].length) channel.send(queues[side].shift()!);
+  };
+  const attach = (side: Side, channel: RTCDataChannel, to: Side) => {
+    channels[side] = channel;
+    channel.addEventListener('message', ({ data }) => {
+      if (String(data).includes('"proof"')) middle.relayed++;
+      queues[to].push(data);
+      flush(to);
+    });
+    channel.addEventListener('open', () => flush(side));
+    flush(side);
+  };
+  const describe = async (pc: RTCPeerConnection) => {
+    await pc.setLocalDescription();
+    while (pc.iceGatheringState !== 'complete') {
+      await new Promise((resolve) => pc.addEventListener('icegatheringstatechange', resolve, { once: true }));
+    }
+    return pc.localDescription!.sdp;
+  };
+  let toSender: RTCPeerConnection;
+  const middle: Middle = {
+    relayed: 0,
+    async answer(sdp) {
+      const pc = new RTCPeerConnection();
+      pc.ondatachannel = ({ channel }) => attach('receiver', channel, 'sender');
+      await pc.setRemoteDescription({ type: 'offer', sdp });
+      return describe(pc);
+    },
+    offer(reflect) {
+      toSender = new RTCPeerConnection();
+      attach('sender', toSender.createDataChannel('file'), reflect ? 'sender' : 'receiver');
+      return describe(toSender);
+    },
+    accept: (sdp) => toSender.setRemoteDescription({ type: 'answer', sdp }),
+  };
+  (window as unknown as { middle: Middle }).middle = middle;
+}
+
+const relayed = (page: Page) => page.evaluate(() => (window as unknown as { middle: Middle }).middle.relayed);
+
+// biome-ignore lint/suspicious/noExplicitAny: raw tracker messages, the test reads nested fields as it needs them
+type Announce = { msg: Record<string, any>; ws: WebSocketRoute };
+
+// Mocks the page's trackers and keeps what it announces, with the socket to answer on.
+async function announces(page: Page) {
+  const announced: Announce[] = [];
+  await mockTrackers(page, (msg, ws) => {
+    announced.push({ msg, ws });
+    return { action: 'announce', interval: 120, info_hash: msg.info_hash };
+  });
+  return announced;
+}
+
+// Puts the middleman page between the sender and the receiver on their mocked trackers, as a tracker
+// could. Without a receiver it reflects, see middleman.
+async function interpose(middle: Page, toSender: Announce[], toReceiver?: Announce[]) {
+  const first = async (announced: Announce[], match: (msg: Announce['msg']) => unknown) => {
+    await expect.poll(() => announced.some(({ msg }) => match(msg))).toBe(true);
+    return announced.find(({ msg }) => match(msg))!;
+  };
+  const binary = () => randomBytes(20).toString('latin1');
+  const peerId = binary();
+  type Hosting = { middle: Middle };
+
+  if (toReceiver) {
+    const { msg, ws } = await first(toReceiver, (msg) => msg.offers);
+    const [{ offer, offer_id }] = msg.offers;
+    const sdp = await middle.evaluate((sdp) => (window as unknown as Hosting).middle.answer(sdp), offer.sdp);
+    const answer = { type: 'answer', sdp };
+    ws.send(JSON.stringify({ action: 'announce', info_hash: msg.info_hash, peer_id: peerId, offer_id, answer }));
+  }
+  const { msg, ws } = await first(toSender, (msg) => msg.event === 'started');
+  const sdp = await middle.evaluate((reflect) => (window as unknown as Hosting).middle.offer(reflect), !toReceiver);
+  const offer = { type: 'offer', sdp };
+  ws.send(JSON.stringify({ action: 'announce', info_hash: msg.info_hash, peer_id: peerId, offer_id: binary(), offer }));
+  const { msg: reply } = await first(toSender, (msg) => msg.answer);
+  await middle.evaluate((sdp) => (window as unknown as Hosting).middle.accept(sdp), reply.answer.sdp);
+}
+
 // The code's info_hash, derived like secrets in src/core.ts.
 const swarm = (code: string) =>
   Buffer.from(hkdfSync('sha256', pbkdf2Sync(code, 'hellcon', 600_000, 32, 'sha256'), '', 'swarm', 20)).toString(
@@ -1020,14 +1167,14 @@ async function announceGarbage(code: string) {
 }
 
 // Stands in for every tracker the page connects to from now on: reply answers each message the page
-// sends. The sockets let a test send what a tracker relays from other peers, open counts those the
-// page didn't close yet. They don't show up in sockets.
-async function mockTrackers(page: Page, reply: (msg: Record<string, unknown>) => object) {
+// sends, on the socket it came from. The sockets let a test send what a tracker relays from other
+// peers, open counts those the page didn't close yet. They don't show up in sockets.
+async function mockTrackers(page: Page, reply: (msg: Record<string, unknown>, ws: WebSocketRoute) => object) {
   const trackers = { sockets: [] as WebSocketRoute[], open: 0 };
   await page.routeWebSocket(/^wss:/, (ws) => {
     trackers.sockets.push(ws);
     trackers.open++;
-    ws.onMessage((data) => ws.send(JSON.stringify(reply(JSON.parse(String(data))))));
+    ws.onMessage((data) => ws.send(JSON.stringify(reply(JSON.parse(String(data)), ws))));
     ws.onClose(() => trackers.open--);
   });
   return trackers;
