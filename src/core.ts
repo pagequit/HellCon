@@ -27,6 +27,10 @@ const WINDOW = 8 * 1024 * 1024;
 // Firefox stops a service worker after 30 s without events, also in the middle of a download, and
 // then saves the truncated file as complete. A stalled transfer sends no chunks, so the receiver pings.
 const KEEPALIVE = 10_000;
+// The browser may read all of a small file, e.g. an empty one, before it hands the navigation to its
+// download manager. Its frame removed before that, the download never shows up, though the worker
+// reported it finished. No event tells when the browser took it, 1 s was always enough in the tests.
+const DOWNLOAD_GRACE = 1000;
 const ICE_GRACE = 300;
 const ICE_TIMEOUT = 5000;
 // A STUN server that reports no public address by then gets passed over, see stunServer.
@@ -631,10 +635,14 @@ function receiveFile(
 
   let keepalive: ReturnType<typeof setInterval> | undefined;
 
-  // Releases the worker, so a waiting update can take over.
-  function release() {
+  // Releases the worker, so a waiting update can take over. A finished download keeps its own frame
+  // for DOWNLOAD_GRACE, that one doesn't hold the worker.
+  function release(finished = false) {
     clearInterval(keepalive);
-    for (const frame of frames) frame.remove();
+    const [hold, download] = frames;
+    hold?.remove();
+    if (finished) setTimeout(() => download?.remove(), DOWNLOAD_GRACE);
+    else download?.remove();
   }
 
   // The worker answers with failed, only then the frames go: removed earlier, Chromium keeps the
@@ -687,7 +695,7 @@ function receiveFile(
           }
           ended = true;
           channel.close();
-          release();
+          release(data === 'finished');
         };
         worker.postMessage({ id, ...meta }, [port2]);
         return worker;
