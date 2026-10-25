@@ -1,7 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { createSocket, type Socket } from 'node:dgram';
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { open as openFile, readFile, writeFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import {
   type Browser,
@@ -418,6 +420,35 @@ for (const mode of ['manual', 'tracker']) {
       if (mode === 'manual') for (const page of [sender, receiver]) expect(sockets.get(page)).toEqual([]);
     });
   }
+}
+
+// The tracker from backend/, in this worker on a free port, allowing the dev server's origin.
+// backend/tracker.spec.mjs tests its rules on their own.
+async function ownTracker() {
+  process.env.PORT = '0';
+  process.env.ORIGINS = `${process.env.ORIGINS ?? ''} ${new URL(url).origin}`;
+  const { server } = await import('./backend/tracker.mjs');
+  if (!server.listening) await once(server, 'listening');
+  return `ws://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+// Through the own tracker alone, without STUN. With the public ones as fallbacks, a tracker that
+// doesn't understand the client would go unnoticed.
+for (const [from, to] of [
+  ['chromium', 'firefox'],
+  ['firefox', 'chromium'],
+] as const) {
+  test(`own tracker: ${from} sends to ${to}`, async () => {
+    const tracker = await ownTracker();
+    const [sender, receiver] = await Promise.all([open(from), open(to)]);
+    for (const page of [sender, receiver]) {
+      await page.uncheck('#stun');
+      await page.click('#servers summary');
+      await page.fill('#trackers', tracker);
+    }
+    await transfer('tracker', sender, receiver, await payload(randomBytes(SIZE)), SIZE);
+    await expect(sender.locator('#log')).toContainText(`offer via ${tracker}`);
+  });
 }
 
 test('build: chromium sends to firefox from the production build', async () => {

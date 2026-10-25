@@ -99,6 +99,10 @@ Then serve the `dist/` folder, with these requirements:
 - **`sw.js` next to `index.html`.** It streams the downloads. Requests to the `download/` path below
   HellCon must reach it unchanged, so don't rewrite them to `index.html`.
 
+Your own tracker and STUN server are optional, any public ones work. `backend/` has both as Docker
+Compose services: a tracker that only does what HellCon needs, with an Origin allowlist and limits,
+and coturn as STUN server. `backend/compose.yaml` says how to set them up.
+
 ## Known limitations
 
 - **Firefox:** if the sender disappears in the middle of a transfer, HellCon reports the failure,
