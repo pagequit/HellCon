@@ -1,6 +1,6 @@
 # HellCon's own servers: a tracker behind Caddy and a STUN server. Neither is needed, the client works
-# with any WebTorrent tracker and STUN server. Set ORIGINS in .env next to this file, e.g.
-# ORIGINS=https://hellcon.example.org, then `docker compose up -d --build`. Caddy, in its own compose
+# with any WebTorrent tracker and STUN server. Copy .env.example to .env and set ORIGINS there, then
+# `docker compose up -d --build`. Caddy, in its own compose
 # project, proxies to the tracker over its network (CADDY_NETWORK, "caddy" unless set):
 #
 #   tracker.example.org {
