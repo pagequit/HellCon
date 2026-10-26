@@ -193,6 +193,10 @@ section p {
   color: var(--color-text-muted);
 }
 
+section p[role='alert'] {
+  color: var(--color-secondary-text);
+}
+
 header label {
   color: var(--color-text);
 }
@@ -377,28 +381,61 @@ label strong,
   overflow-wrap: anywhere;
 }
 
-/* Progress and what went wrong, below the file on both sides */
+/* How the session is doing, below the file on its side. The bar shows it by color and movement:
+   a sweep while it sets something up or connects, a slow pulse while someone has to act, a slower
+   sweep in the secondary color while it tries again after a failure. Then the transfer's progress,
+   green once done, muted once stopped, the secondary color for an error. The line below says what. */
 
-article > p[role='alert'] {
-  font-size: var(--text-sm);
-  color: var(--color-secondary-text);
-}
+[data-phase] {
+  --bar: var(--color-primary);
 
-article > p[role='alert']::first-letter {
-  text-transform: uppercase;
-}
-
-p:has(> progress) {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+[data-phase='retry'],
+[data-phase='error'] {
+  --bar: var(--color-secondary);
+}
+
+[data-phase='done'] {
+  --bar: var(--color-success);
+}
+
+[data-phase='stopped'] {
+  --bar: var(--color-text-muted);
+}
+
+[data-phase] p {
+  display: flex;
+  justify-content: space-between;
   gap: var(--space-3);
   font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
   color: var(--color-text-muted);
 }
 
+/* The send session's file, above its bar once the user picked another one */
+#send-file {
+  color: var(--color-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* A block, a flex container has no first letter. Flex items do, they are blocks. */
+[data-phase] p[role='alert'] {
+  display: block;
+  color: var(--color-secondary-text);
+}
+
+[data-phase] p[role='alert']::first-letter,
+[data-phase] [role='status'] > :first-child::first-letter {
+  text-transform: uppercase;
+}
+
 progress {
-  flex: 1;
+  width: 100%;
   height: 0.5rem;
   appearance: none;
   border: none;
@@ -412,19 +449,61 @@ progress::-webkit-progress-bar {
 }
 
 progress::-webkit-progress-value {
-  background: var(--color-primary);
+  background: var(--bar);
 }
 
 progress::-moz-progress-bar {
-  background: var(--color-primary);
+  background: var(--bar);
 }
 
-progress[value='100']::-webkit-progress-value {
-  background: var(--color-success);
+/* Without a value only the element's own background shows, the phase draws on it */
+
+progress:indeterminate::-webkit-progress-bar {
+  background: transparent;
 }
 
-progress[value='100']::-moz-progress-bar {
-  background: var(--color-success);
+progress:indeterminate::-moz-progress-bar {
+  background: transparent;
+}
+
+[data-phase='start'] progress:indeterminate,
+[data-phase='retry'] progress:indeterminate {
+  background:
+    linear-gradient(90deg, transparent, var(--bar), transparent) -70% 0 / 40% 100% no-repeat var(--color-input);
+  animation: sweep 1.2s ease-in-out infinite;
+}
+
+[data-phase='retry'] progress:indeterminate {
+  animation-duration: 2.4s;
+}
+
+[data-phase='wait'] progress:indeterminate {
+  background: var(--bar);
+  animation: pulse 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes sweep {
+  to {
+    background-position-x: 170%;
+  }
+}
+
+@keyframes pulse {
+  from {
+    opacity: 0.25;
+  }
+
+  to {
+    opacity: 0.7;
+  }
+}
+
+/* Still apart by color, the line below tells the rest */
+@media (prefers-reduced-motion: reduce) {
+  [data-phase] progress:indeterminate {
+    background: color-mix(in srgb, var(--bar) 50%, var(--color-input));
+    animation: none;
+  }
 }
 
 /* Switch, like Pico's role="switch" */
