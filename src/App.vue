@@ -334,7 +334,9 @@ function onReceive() {
       </label>
       <div v-if="side === 'send' && phase" :data-phase="phase">
         <p v-if="shared !== file" id="send-file">{{ shared!.name }}</p>
-        <progress id="send-progress" max="100" :value="barValue(sent)" aria-label="Sent"></progress>
+        <div>
+          <progress id="send-progress" max="100" :value="barValue(sent)" aria-label="Sent"></progress>
+        </div>
         <p v-if="error" id="send-error" role="alert">{{ error }}</p>
         <p v-else role="status">
           <span id="send-status">{{ status!.text }}</span>
@@ -402,7 +404,9 @@ function onReceive() {
         <template v-else>The sender's file shows up here after the security check</template>
       </div>
       <div v-if="side === 'receive' && phase" :data-phase="phase">
-        <progress id="receive-progress" max="100" :value="barValue(received)" aria-label="Received"></progress>
+        <div>
+          <progress id="receive-progress" max="100" :value="barValue(received)" aria-label="Received"></progress>
+        </div>
         <p v-if="error" id="receive-error" role="alert">{{ error }}</p>
         <p v-else role="status">
           <span id="receive-status">{{ status!.text }}</span>

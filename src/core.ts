@@ -980,7 +980,7 @@ export async function sendViaTracker(file: File, events: Events, signal: AbortSi
   const waitForReceiver = () =>
     failure
       ? events.status('retry', `${failure}. Waiting for the receiver to try again`)
-      : events.status('wait', 'Waiting for the receiver, give them the code');
+      : events.status('wait', 'Waiting for the receiver');
 
   // Without a tracker no further receiver can find the share.
   const stranded = () => !shared && !busy && !trackers.some((tracker) => tracker.alive());
