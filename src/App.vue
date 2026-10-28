@@ -277,9 +277,12 @@ function onReceive() {
   attempt(signal, receiveViaTracker(receiveCode.value, receiveEvents, signal, salt()));
 }
 
-// The salt stays as it is while a tracker share or search runs: it found or waits in the swarm of the
-// salt it started with, another one shown would be the wrong one to give the receiver.
-const saltLocked = computed(() => viaTracker.value && !['error', 'done', 'stopped'].includes(phase.value!));
+// The salt stays as it is while a tracker share runs: it waits in the swarm of the salt it started
+// with, another one shown would be the wrong one to give the receiver. A search only takes the salt
+// on Receive, so a wrong one can be fixed and searched with again.
+const saltLocked = computed(
+  () => viaTracker.value && side.value === 'send' && !['error', 'done', 'stopped'].includes(phase.value!),
+);
 </script>
 
 <template>
