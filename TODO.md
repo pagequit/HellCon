@@ -2,9 +2,25 @@
 
 ## Ideas
 
+- Unstick a wrong salt: while a tracker share or search runs, the salt is locked, and a receiver
+  told "Check the code and the salt" can't change it for up to 6 minutes. The receiver doesn't need
+  the lock: like the code field, the salt could stay editable and count from the next Receive
+  (`saltLocked` only for `side === 'send'`). The sender does, the code shown must match the salt
+  shown: a Stop button next to the valid code would end the share, unlock the salt and also let a
+  share be withdrawn early. Changing the salt itself shouldn't end a share, a stray click would.
+
 - Resume interrupted transfers: the receiver already reports how much the download manager has
   read (`{ read }`), which is where a new connection could continue. The browser can't append to a
   finished or failed download though, so a resume would have to start a new one.
+
+- Keep user settings again: for now every reload starts from the defaults, the server lists and the
+  own salt too. Open which ones to keep, and how a kept one that differs from the other side's would
+  show, instead of silently breaking a share.
+
+- Version the protocol for 1.0: put a version into the key derivation, e.g. `hellcon/1 <salt>` as
+  the PBKDF2 salt in `secrets`. Until then any change to it silently breaks sharing between
+  deployments on different versions, the receiver only sees "No sender with this code". Open how a
+  mismatch would be reported, e.g. by trying the previous version's swarm too.
 
 ## Open observations
 

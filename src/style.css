@@ -113,19 +113,38 @@ footer {
   padding-inline: var(--space-4);
 }
 
+/* The columns of main, so the options line up with the Receive card, below the title on a phone */
 header {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  align-items: center;
+  gap: var(--space-4);
+  padding-block: var(--space-6) var(--space-4);
+}
+
+header > div:first-child {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding-block: var(--space-6);
 }
 
 header h1 {
   font-size: var(--text-xl);
 }
 
-header label {
-  margin-left: auto;
+/* The switches at the end, the own salt below while it's on */
+#options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+#options > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 main {
@@ -219,6 +238,17 @@ textarea:focus {
   border-color: var(--color-secondary);
 }
 
+/* Like a disabled button, the switch with its label */
+input:not([role='switch']):disabled,
+label:has([role='switch']:disabled) {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+label:has([role='switch']:disabled) [role='switch'] {
+  cursor: inherit;
+}
+
 /* Text fields show focus with their border, everything else, the switch too, with :focus-visible */
 input:not([type='checkbox'], [type='file']):focus-visible,
 textarea:focus-visible {
@@ -292,7 +322,7 @@ button:disabled {
   user-select: none;
 }
 
-/* Copy buttons, secondary next to the value they copy */
+/* Copy and Generate, secondary next to the value they are for */
 
 [data-copy] {
   padding: var(--space-1) var(--space-3);

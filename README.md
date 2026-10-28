@@ -6,7 +6,7 @@ size limit: the file goes directly to the other person and is never stored on a 
 ## How to send a file
 
 1. **Sender:** open HellCon, drop a file onto the Send card and click **Share via tracker**. You get
-   a 10 character code. Tell it to the receiver, it works for 6 minutes. Whoever has the code can
+   an 11 character code. Tell it to the receiver, it works for 6 minutes. Whoever has the code can
    get the file, or pretend to be you, so give it to nobody else.
 2. **Receiver:** open HellCon, enter the code under Receive and click **Receive**.
 3. **Receiver:** once connected, you see the file's name and size. Click **Download** to save it.
@@ -74,7 +74,7 @@ networks, a direct connection may not be possible.
   sticks with the first that answers. The sender stays on the first tracker that accepts it. The
   receiver goes down the list until it finds the sender, and the trackers it passes keep its
   encrypted offer. Nobody without the code learns your address through a tracker.
-- Settings (STUN on or off, your server lists) are kept in your browser only.
+- Nothing is kept: every reload starts with the default settings.
 - Whoever hosts HellCon serves the code that runs in your browser. If you'd rather not trust that,
   host your own (below).
 
@@ -85,6 +85,15 @@ line. Any WebTorrent compatible tracker works, including one you run yourself. *
 brings back the original lists. The order matters: the sender stays on the first tracker that
 works, the receiver tries them in order until it finds the sender. Both lists must contain that
 tracker.
+
+The code goes to the tracker mixed with a salt, which changes with the clock every 6 minutes (by UTC):
+guessing codes ahead of time pays off for 6 minutes at most. The code's last character tells the
+receiver which 6 minutes it was made in, so the two clocks may be up to 3 hours apart. Someone could
+still guess ahead for a particular 6 minutes. If that worries you, turn on **Use own salt** on both
+sides and enter the same salt, agreed on any way you like. **Generate** makes a random one. Nobody
+can guess ahead for a salt they don't know.
+
+Nothing of this is kept, a reload brings back the defaults.
 
 ## Host your own
 
