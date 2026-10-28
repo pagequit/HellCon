@@ -1623,7 +1623,7 @@ function middleman() {
     channel.addEventListener('open', () => flush(side));
     flush(side);
   };
-  const describe = async (pc: RTCPeerConnection) => {
+  const localSdp = async (pc: RTCPeerConnection) => {
     await pc.setLocalDescription();
     while (pc.iceGatheringState !== 'complete') {
       await new Promise((resolve) => pc.addEventListener('icegatheringstatechange', resolve, { once: true }));
@@ -1637,12 +1637,12 @@ function middleman() {
       const pc = new RTCPeerConnection();
       pc.ondatachannel = ({ channel }) => attach('receiver', channel, 'sender');
       await pc.setRemoteDescription({ type: 'offer', sdp });
-      return describe(pc);
+      return localSdp(pc);
     },
     offer(reflect) {
       toSender = new RTCPeerConnection();
       attach('sender', toSender.createDataChannel('file'), reflect ? 'sender' : 'receiver');
-      return describe(toSender);
+      return localSdp(toSender);
     },
     accept: (sdp) => toSender.setRemoteDescription({ type: 'answer', sdp }),
   };
