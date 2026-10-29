@@ -18,6 +18,12 @@ services:
     build: .
     environment:
       ORIGINS: ${ORIGINS:?set ORIGINS in .env to where HellCon is served from}
+      # Whose X-Forwarded-For the tracker believes, addresses or CIDRs, see clientIp in tracker.mjs.
+      # Caddy reaches it over the shared network, whose subnet is Docker's choice, so the default
+      # trusts every private range: nothing public should reach the tracker besides Caddy. Set
+      # PROXIES in .env to narrow it, e.g. to your Caddy's address in that network. If it doesn't
+      # cover Caddy's address, all clients count as Caddy's and share its limits, nearly all are refused.
+      PROXIES: ${PROXIES:-172.16.0.0/12 192.168.0.0/16 10.0.0.0/8 fd00::/8}
     networks:
       caddy:
         aliases: [hellcon-tracker]
