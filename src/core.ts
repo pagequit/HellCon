@@ -36,6 +36,15 @@ const ICE_TIMEOUT = 5000;
 const PROBE_TIMEOUT = 2000;
 // A tracker that accepted no announcement by then counts as unreachable, the next one gets its turn.
 export const TRACKER_TIMEOUT = 10_000;
+// A tracker relays one sealed SDP of a few KiB at a time, a larger message isn't parsed. The browser
+// has received it by then, nothing limits that: this only spares parsing and decrypting it.
+export const MAX_TRACKER_MESSAGE = 64 * 1024;
+// A tracker sends a few messages a minute, replies to announcements and the other side's SDP. Beyond
+// MAX_TRACKER_MESSAGES per MESSAGE_WINDOW the rest is dropped, a tracker can't keep the page busy.
+export const MAX_TRACKER_MESSAGES = 20;
+export const MESSAGE_WINDOW = 10_000;
+// What a tracker makes a socket log, each line once and at most this many: it can't fill the log.
+export const TRACKER_NOTES = 10;
 // A tracker peer that got an answer but never opens the data channel gives up its turn after this,
 // e.g. one whose SDP has no usable candidates: Chromium never even fails its connection. The manual
 // sender gives up on the answer after it as well.
@@ -882,9 +891,11 @@ export async function answerOffer(offer: string, events: ReceiveEvents, signal: 
 
 // A socket to the tracker at url, closed with the session. Messages arrive parsed. A failure reason
 // before anything else rejects the announcement, the tracker is no use then and its socket closes, a
-// later one only concerns that message and is logged. message may be async, the next message doesn't
-// wait for it. lost runs once it closed without close() being called: unreachable, lost, rejected or
-// without an answer within TRACKER_TIMEOUT. again announces once more, on the first interval it names.
+// later one only concerns that message and is noted. A message over MAX_TRACKER_MESSAGE rejects it the
+// same way, a later one is noted and dropped. note logs what the tracker made the page do, see
+// TRACKER_NOTES. message may be async, the next message doesn't wait for it. lost runs once it closed
+// without close() being called: unreachable, lost, rejected or without an answer within
+// TRACKER_TIMEOUT. again announces once more, on the first interval it names.
 export function trackerSocket(
   url: string,
   signal: AbortSignal,
@@ -897,6 +908,15 @@ export function trackerSocket(
   let opened = false;
   let accepted = false;
   let closed = false;
+  // Messages in the current MESSAGE_WINDOW, since windowStart.
+  let windowStart = Date.now();
+  let count = 0;
+  const noted = new Set<string>();
+  const note = (line: string) => {
+    if (noted.has(line) || noted.size > TRACKER_NOTES) return;
+    noted.add(line);
+    events.log(noted.size > TRACKER_NOTES ? `${url}: more of it, no longer logged` : line);
+  };
   let reannounce: ReturnType<typeof setInterval> | undefined;
   const end = (reason: string) => {
     if (closed) return;
@@ -912,6 +932,7 @@ export function trackerSocket(
     // What the tracker answered, if it rejected the announcement.
     rejected: undefined as string | undefined,
     alive: () => !closed,
+    note,
     close: () => {
       if (closed) return;
       closed = true;
@@ -922,6 +943,15 @@ export function trackerSocket(
   });
   ws.addEventListener('open', () => (opened = true));
   ws.addEventListener('message', ({ data }) => {
+    const now = Date.now();
+    if (now - windowStart >= MESSAGE_WINDOW) {
+      windowStart = now;
+      count = 0;
+    }
+    if (++count > MAX_TRACKER_MESSAGES) return note(`${url} sends too much, dropping some of it`);
+    if (typeof data === 'string' && data.length > MAX_TRACKER_MESSAGE) {
+      return reject(`${url}: message over ${MAX_TRACKER_MESSAGE / 1024} KiB`);
+    }
     const msg = parse(data);
     const failure = msg?.['failure reason'];
     if (typeof failure !== 'string') {
@@ -934,10 +964,14 @@ export function trackerSocket(
       }
       return void message(msg);
     }
-    if (accepted) return events.log(`${url}: ${failure}`);
-    tracker.rejected = `${url}: ${failure.slice(0, 200)}`;
-    end(`rejected by ${tracker.rejected}`);
+    reject(`${url}: ${failure.slice(0, 200)}`);
   });
+  // A problem with the tracker's message: the end before acceptance, after it only that message's.
+  const reject = (reason: string) => {
+    if (accepted) return note(reason);
+    tracker.rejected = reason;
+    end(`rejected by ${reason}`);
+  };
   ws.addEventListener('close', () => end(opened ? `lost ${url}` : `${url} unreachable`));
   return tracker;
 }
@@ -1101,7 +1135,7 @@ export async function sendViaTracker(file: File, events: SendEvents, signal: Abo
         const sdp = await unseal(sealing, 'offer', msg.offer.sdp);
         // Meanwhile the share may have been used up, expired or ended, its tracker closed then.
         if (signal.aborted || !tracker.alive()) return;
-        if (sdp === undefined) return events.log(`offer without the code via ${url}`);
+        if (sdp === undefined) return tracker.note(`offer without the code via ${url}`);
         const offer = { offer: { sdp }, peer_id: msg.peer_id, offer_id: msg.offer_id };
         if (busy) waiting = () => answer(tracker.ws, url, offer);
         else void answer(tracker.ws, url, offer);
@@ -1297,7 +1331,7 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
             // Only one answer per offer, a replacement opens its own socket. Meanwhile it may have
             // come, or the search ended, its socket closed then.
             if (pc.signalingState === 'closed' || !tracker.alive()) return;
-            if (answer === undefined) return events.log(`answer without the code via ${url}`);
+            if (answer === undefined) return tracker.note(`answer without the code via ${url}`);
             events.log(`answer via ${url}`);
             attempts++;
             noSender = false;

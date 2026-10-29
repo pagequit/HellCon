@@ -21,6 +21,9 @@ import {
   live,
   MAX_BUFFERED,
   MAX_NAME,
+  MAX_TRACKER_MESSAGE,
+  MAX_TRACKER_MESSAGES,
+  MESSAGE_WINDOW,
   MIN_INTERVAL,
   newCode,
   noTracker,
@@ -43,6 +46,7 @@ import {
   settings,
   stunChoice,
   stunHint,
+  TRACKER_NOTES,
   TRACKER_TIMEOUT,
   TRACKER_WAIT,
   trackerSalt,
@@ -732,7 +736,7 @@ describe('tracker socket', () => {
     expect(tracker.ws.readyState).toBeGreaterThanOrEqual(2);
   });
 
-  it('takes a failure before anything else for a rejection, after that only logs it', async () => {
+  it('takes a failure before anything else for a rejection, after that only notes it', async () => {
     new FakeTracker('wss://one.test', () => ({ 'failure reason': 'not here' }));
     const rejected = socket();
     await until(() => rejected.tracker.ws.readyState === 1);
@@ -747,11 +751,73 @@ describe('tracker socket', () => {
     await until(() => accepted.tracker.ws.readyState === 1);
     accepted.tracker.ws.send('{}');
     await until(() => accepted.got.length);
-    (accepted.tracker.ws as unknown as FakeSocket).deliver({ 'failure reason': 'slow down' });
-    (accepted.tracker.ws as unknown as FakeSocket).deliver({ 'not json': undefined });
-    expect(accepted.session.logs).toEqual(['wss://two.test: slow down']);
+    const ws = accepted.tracker.ws as unknown as FakeSocket;
+    ws.deliver({ 'failure reason': 'x'.repeat(1000) });
+    ws.deliver({ 'failure reason': 'slow down' });
+    ws.deliver({ 'not json': undefined });
+    ws.deliver({ 'failure reason': 'slow down' });
+    ws.deliver({ 'failure reason': 'shutting down' });
+    expect(accepted.session.logs).toEqual([
+      `wss://two.test: ${'x'.repeat(200)}`,
+      'wss://two.test: slow down',
+      'wss://two.test: shutting down',
+    ]);
     expect(accepted.tracker.alive()).toBe(true);
     expect(accepted.lost).not.toHaveBeenCalled();
+  });
+
+  it('takes a message over MAX_TRACKER_MESSAGE first for a rejection, after that only notes and drops it', async () => {
+    new FakeTracker('wss://one.test', () => undefined);
+    // msg padded to length characters of JSON.
+    const sized = (length: number, msg: object) => {
+      const json = JSON.stringify({ ...msg, pad: '' });
+      return { ...msg, pad: ' '.repeat(length - json.length) };
+    };
+    const rejected = socket();
+    await until(() => rejected.tracker.ws.readyState === 1);
+    (rejected.tracker.ws as unknown as FakeSocket).deliver(
+      sized(MAX_TRACKER_MESSAGE + 1, { 'failure reason': 'not here' }),
+    );
+    expect(rejected.tracker.rejected).toBe('wss://one.test: message over 64 KiB');
+    expect(rejected.session.logs).toEqual(['rejected by wss://one.test: message over 64 KiB']);
+    expect(rejected.lost).toHaveBeenCalledTimes(1);
+
+    const { session, tracker, got, lost } = socket();
+    await until(() => tracker.ws.readyState === 1);
+    const ws = tracker.ws as unknown as FakeSocket;
+    ws.deliver(sized(MAX_TRACKER_MESSAGE, { action: 'announce' }));
+    ws.deliver(sized(MAX_TRACKER_MESSAGE + 1, { action: 'announce' }));
+    ws.deliver(sized(MAX_TRACKER_MESSAGE + 1, { action: 'announce' }));
+    expect(got).toHaveLength(1);
+    expect(session.logs).toEqual(['wss://one.test: message over 64 KiB']);
+    expect(lost).not.toHaveBeenCalled();
+  });
+
+  it('drops messages beyond MAX_TRACKER_MESSAGES per MESSAGE_WINDOW', async () => {
+    new FakeTracker('wss://one.test', () => undefined);
+    const { session, tracker, got } = socket();
+    await until(() => tracker.ws.readyState === 1);
+    const ws = tracker.ws as unknown as FakeSocket;
+    for (let i = 0; i < MAX_TRACKER_MESSAGES + 5; i++) ws.deliver({ action: 'announce', i });
+    expect(got.map((msg) => msg.i)).toEqual([...Array(MAX_TRACKER_MESSAGES).keys()]);
+    expect(session.logs).toEqual(['wss://one.test sends too much, dropping some of it']);
+    vi.setSystemTime(Date.now() + MESSAGE_WINDOW);
+    ws.deliver({ action: 'announce', i: 'later' });
+    expect(got.at(-1).i).toBe('later');
+    expect(session.logs).toHaveLength(1);
+  });
+
+  it('notes at most TRACKER_NOTES lines', async () => {
+    new FakeTracker('wss://one.test', () => undefined);
+    const { session, tracker } = socket();
+    await until(() => tracker.ws.readyState === 1);
+    const ws = tracker.ws as unknown as FakeSocket;
+    ws.deliver({ action: 'announce' });
+    for (let i = 0; i < TRACKER_NOTES + 5; i++) ws.deliver({ 'failure reason': `reason ${i}` });
+    expect(session.logs).toEqual([
+      ...[...Array(TRACKER_NOTES).keys()].map((i) => `wss://one.test: reason ${i}`),
+      'wss://one.test: more of it, no longer logged',
+    ]);
   });
 
   it('announces again on the interval it names, at least MIN_INTERVAL, at most TRACKER_WAIT', async () => {
@@ -1373,7 +1439,9 @@ describe('tracker signaling', () => {
     for (const sdp of ['v=0\r\na=fingerprint:sha-256 AA\r\n', offer.sdp]) {
       tracker.sockets[0]!.deliver(relayed({ offer_id, answer: { type: 'answer', sdp } }));
     }
-    await until(() => receiver.count('answer without the code') === 2);
+    await until(() => receiver.count('answer without the code'));
+    await settle();
+    expect(receiver.count('answer without the code')).toBe(1);
     expect(receiver.logged('answer via')).toBe(false);
     expect(FakePeer.all.map((pc) => pc.remoteDescription)).toEqual([null]);
   });
@@ -1410,9 +1478,13 @@ describe('tracker signaling', () => {
       );
       await until(() => sender.count('unusable offer') === offers);
       if (offers === 1) ws.deliver({ 'failure reason': 'slow down' });
+      // Fewer than MAX_TRACKER_MESSAGES per MESSAGE_WINDOW, none of them is dropped.
+      if (offers % 10 === 0) vi.setSystemTime(Date.now() + MESSAGE_WINDOW);
     }
     for (let offers = 0; offers < 5; offers++) ws.deliver(relayed({ offer_id: offerId(), offer: { sdp: 'garbage' } }));
-    await until(() => sender.count('offer without the code') === 5);
+    await until(() => sender.count('offer without the code'));
+    await settle();
+    expect(sender.count('offer without the code')).toBe(1);
     expect(sender.logged(`${URLS[0]}: slow down`)).toBe(true);
     expect(sender.logged('rejected by')).toBe(false);
     expect(sender.errors).toEqual([]);

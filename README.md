@@ -116,6 +116,18 @@ Then serve the `dist/` folder, with these requirements:
 - **`sw.js` next to `index.html`.** It streams the downloads. Requests to the `download/` path below
   HellCon must reach it unchanged, so don't rewrite them to `index.html`.
 
+Recommended, as response headers, a `<meta>` can't set them (`index.html` sets
+`Referrer-Policy: no-referrer` itself):
+
+```
+Content-Security-Policy: frame-ancestors 'none'
+X-Frame-Options: DENY
+X-Content-Type-Options: nosniff
+```
+
+The first two keep other sites from framing HellCon and laying their own page over its buttons,
+`X-Frame-Options` for older browsers.
+
 Your own tracker and STUN server are optional, any public ones work. `backend/` has both as Docker
 Compose services: a tracker that only does what HellCon needs, with an Origin allowlist and limits,
 and coturn as STUN server. `backend/compose.yaml` says how to set them up.

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, shallowRef, triggerRef, watch } from 'vue';
 import {
   answerOffer,
   type Check,
@@ -91,7 +91,12 @@ const receiveCode = ref('');
 
 const check = ref<Check>();
 const confirmed = ref(false);
-const log = ref<string[]>([]);
+// Changed in place and triggered, a deep ref would make each line cost every line kept.
+const log = shallowRef<string[]>([]);
+// Lines kept, the oldest go first and dropped counts them. A session logs a few dozen, a tracker or
+// peer that sends garbage could add lines until the tab freezes.
+const MAX_LOG = 1000;
+const dropped = ref(0);
 // Of the session, shown in the card of its side.
 const error = ref('');
 const status = ref<{ phase: Phase; text: string }>();
@@ -100,7 +105,12 @@ const phase = computed(() => (error.value ? 'error' : status.value?.phase));
 
 // Shared by both sides, each adds its own progress.
 const events: Omit<Events, 'progress'> = {
-  log: (message) => log.value.push(`${new Date().toISOString().slice(11, 23)} ${message}`),
+  log: (message) => {
+    const lines = log.value;
+    lines.push(`${new Date().toISOString().slice(11, 23)} ${message}`);
+    if (lines.length > MAX_LOG) dropped.value += lines.splice(0, lines.length - MAX_LOG).length;
+    triggerRef(log);
+  },
   error: (message) => {
     events.log(message);
     error.value = message;
@@ -522,7 +532,7 @@ const saltLocked = computed(
 
     <details>
       <summary>Log</summary>
-      <pre id="log">{{ log.join('\n') }}</pre>
+      <pre id="log">{{ dropped ? `${dropped} earlier lines dropped\n` : '' }}{{ log.join('\n') }}</pre>
     </details>
   </main>
 

@@ -9,19 +9,6 @@ From a security review, none of them urgent.
   `invoiceexe.pdf`. Strip C0/C1 and bidi controls where the name is shown and logged, maybe for
   `Content-Disposition` in `sw.js` too, though browsers sanitize download names themselves.
 
-- Limit what a tracker can make the page do: no size or rate limit on its messages, `parse` and
-  `unseal` take whatever arrives, failure reasons after acceptance are logged, and the log in
-  `App.vue` grows without bound. A malicious tracker can freeze the tab. Only availability, and only
-  of a tracker the user chose, but cheap: cap `event.data.length` before parsing, cap the log, drop
-  failure reasons after acceptance or log one.
-
-- Framing: no `frame-ancestors`, so another page can frame HellCon and overlay the security check's
-  buttons. Gains little: a framed HellCon starts empty like any other, nothing is kept, so it has no
-  file or offer the user didn't pick or paste inside it, and the address bar shows the framing site.
-  That site could as well serve a modified copy that fakes the codes. `frame-ancestors` and
-  `X-Frame-Options` only work as headers, not in a `<meta>`. Recommend them,
-  `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` in Host your own.
-
 ## Ideas
 
 - Resume interrupted transfers: the receiver already reports how much the download manager has
