@@ -1,14 +1,5 @@
 # TODO
 
-## Hardening
-
-From a security review, none of them urgent.
-
-- Sanitize file names for display: `MAX_NAME` only limits the length. Control and bidi characters
-  (e.g. U+202E) can fake log lines or disguise an extension, `invoice‮fdp.exe` shows as
-  `invoiceexe.pdf`. Strip C0/C1 and bidi controls where the name is shown and logged, maybe for
-  `Content-Disposition` in `sw.js` too, though browsers sanitize download names themselves.
-
 ## Ideas
 
 - Resume interrupted transfers: the receiver already reports how much the download manager has

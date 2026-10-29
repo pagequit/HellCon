@@ -1142,6 +1142,17 @@ describe('receiving', () => {
     }
   });
 
+  it('strips controls, line separators and bidi controls from the offered name', async () => {
+    const { channel, session, check } = receiving();
+    check();
+    await until(() => channel.sent.length);
+    channel.receive({ name: 'invoice\u202Efdp.exe\n\u2028done\u0000\u009B\u2066', size: 1 });
+    expect(session.files).toMatchObject([{ name: 'invoicefdp.exedone' }]);
+    expect(session.logs.at(-1)).toBe('offered invoicefdp.exedone (1 bytes)');
+    session.files[0]!.download();
+    expect(saved.at(-1)!.file.name).toBe('invoicefdp.exedone');
+  });
+
   it("saves the chunks in order, reports the download manager's reads and when it finished", async () => {
     const { channel, session, handshake, download } = await downloading(3 * CHUNK_SIZE);
     expect(handshake.start).toHaveBeenCalled();

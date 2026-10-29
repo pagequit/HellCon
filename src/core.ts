@@ -62,6 +62,10 @@ export const PBKDF2_ITERATIONS = 600_000;
 export const PROOF_TIMEOUT = 10_000;
 // Far beyond what a file system stores, but keeps an absurd name out of the page and the worker.
 export const MAX_NAME = 1024;
+// Controls and line separators in an offered name could fake log lines, bidi controls disguise its
+// extension: invoice\u202Efdp.exe shows as invoiceexe.pdf. They go before the name is shown, logged
+// or saved.
+const HIDDEN = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
 
 export type Check = {
   local: string;
@@ -779,10 +783,10 @@ export function receiveFile(
       if (typeof name !== 'string' || name.length > MAX_NAME || !Number.isSafeInteger(size) || size < 0) {
         return handshake.end('the sender offered no valid file');
       }
-      meta = { name, size };
-      events.log(`offered ${name} (${size} bytes)`);
+      meta = { name: name.replace(HIDDEN, ''), size };
+      events.log(`offered ${meta.name} (${size} bytes)`);
       events.status('wait', 'Click Download to save the file');
-      events.incoming({ name, size, download });
+      events.incoming({ ...meta, download });
     } else if (downloading && !complete) {
       received += data.byteLength;
       if (received > meta!.size) return fail('the sender sent more than it offered');
