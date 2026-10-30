@@ -15,12 +15,10 @@
   deployments on different versions, the receiver only sees "No sender with this code". Open how a
   mismatch would be reported, e.g. by trying the previous version's swarm too.
 
-- Keep a transfer alive on phones: while a share waits or a transfer runs, hold a Screen Wake Lock
-  (`navigator.wakeLock.request('screen')`), else a phone that dims and locks suspends the tab and
-  the connection dies. The browser releases it whenever the page is hidden, so it has to be
-  requested again on `visibilitychange`. In the same phases, a `beforeunload` handler makes the
-  browser ask before a reload or a closed tab ends the share or transfer. Both go once it's done,
-  stopped or failed.
+- Revisit the screen wake lock: a browser that keeps refusing it (e.g. in a power saving mode) logs
+  "screen may lock" each time the page is visible again, open whether once per session is enough.
+  `awake: …` doesn't cover a session that ends in an error, nor one that ends while a request is
+  still pending, the case the `wakeLock === request` checks in `holdWakeLock` are for.
 
 ## Open observations
 
