@@ -5,11 +5,17 @@
 
 // Firefox stops a service worker after 30 s without events, also in the middle of a download, and
 // then saves the truncated file as complete. A stalled transfer sends no chunks, so the receiver pings.
+// Without either for longer, public/sw.js takes the page for gone and fails the download, see SILENCE.
 const KEEPALIVE = 10_000;
 // The browser may read all of a small file, e.g. an empty one, before it hands the navigation to its
 // download manager. Its frame removed before that, the download never shows up, though the worker
 // reported it finished. No event tells when the browser took it, 1 s was always enough in the tests.
 const DOWNLOAD_GRACE = 1000;
+// Of the messages between this page and public/sw.js, which has it too. A page can talk to a worker
+// of another version: a new page while another tab's download holds the old worker, or an old page
+// once an update took over. The worker refuses a version it doesn't speak with outdated, each change
+// to the messages takes a new one, in both files.
+const VERSION = 1;
 
 const downloads = registerDownloads();
 // Reported once the user receives, not as an uncaught error on every visit, e.g. in a private window.
@@ -110,11 +116,15 @@ export function startDownload(file: { name: string; size: number }, events: Down
           if (data === 'finished') events.finished();
           if (data === 'cancelled') events.cancelled();
           if (data === 'failed') events.failed('the service worker refused it');
+          if (data === 'silent') events.failed('the service worker heard nothing from this page for too long');
+          if (data === 'outdated') {
+            events.failed('this page and its service worker are different versions, reload once no tab receives');
+          }
         }
         ended = true;
         release(data === 'finished');
       };
-      worker.postMessage({ id, ...file }, [port2]);
+      worker.postMessage({ id, version: VERSION, ...file }, [port2]);
       return worker;
     },
     (error) => {

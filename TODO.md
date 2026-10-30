@@ -10,17 +10,17 @@
   own salt too. Open which ones to keep, and how a kept one that differs from the other side's would
   show, instead of silently breaking a share.
 
-- Version the protocol for 1.0: put a version into the key derivation, e.g. `hellcon/1 <salt>` as
-  the PBKDF2 salt in `secrets`. Until then any change to it silently breaks sharing between
-  deployments on different versions, the receiver only sees "No sender with this code". Open how a
-  mismatch would be reported, e.g. by trying the previous version's swarm too.
-
 - Revisit the screen wake lock: a browser that keeps refusing it (e.g. in a power saving mode) logs
   "screen may lock" each time the page is visible again, open whether once per session is enough.
   `awake: …` doesn't cover a session that ends in an error, nor one that ends while a request is
   still pending, the case the `wakeLock === request` checks in `holdWakeLock` are for.
 
 ## Open observations
+
+- A phone can't send in the background: with Brave on Android (Pixel), the connection is lost as
+  soon as the sender's page goes to the background. Receiving survives it, likely because the
+  browser's download manager runs as a foreground service while the file streams into it. The wake
+  lock only keeps the screen from timing out, the sender's page has to stay in front.
 
 - Firefox ignores an errored service worker response stream: when the sender vanishes, the receiver
   logs "download failed: connection lost", but the download stays "in progress" until the user

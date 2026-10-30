@@ -1,7 +1,7 @@
 // The core on its own, in Node without browsers: the protocol, the transfer and both kinds of
 // signaling, on fake connections, tracker sockets and timers in memory. e2e.spec.ts covers what only
 // browsers can tell: real WebRTC, the service worker and the network.
-import { createDecipheriv, createHash, hkdfSync, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHash, createHmac, hkdfSync, pbkdf2Sync, randomBytes } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -30,6 +30,7 @@ import {
   own,
   PBKDF2_ITERATIONS,
   PROOF_TIMEOUT,
+  PROTOCOL,
   parse,
   prove,
   type ReceiveEvents,
@@ -92,7 +93,7 @@ class FakeChannel extends Target {
   peer?: FakeChannel;
   // What this side drops instead of sending.
   drop = (_data: string | ArrayBuffer) => false;
-  constructor(readonly label = 'file') {
+  constructor(readonly label = PROTOCOL) {
     super();
   }
   set onopen(handler: ((event: Any) => unknown) | null) {
@@ -476,7 +477,7 @@ describe('codes and salts', () => {
   it('derives the swarm and the sealing key as the protocol says, the salt in NFC', async () => {
     const code = 'abcdefghijk';
     const salt = '2026-01-01T12:00 Grüße';
-    const master = pbkdf2Sync(code, `hellcon ${salt}`, PBKDF2_ITERATIONS, 32, 'sha256');
+    const master = pbkdf2Sync(code, `hellcon/1 ${salt}`, PBKDF2_ITERATIONS, 32, 'sha256');
     const expand = (info: string, length: number) => Buffer.from(hkdfSync('sha256', master, '', info, length));
     const { hash, sealing } = await secrets(code, salt.normalize('NFD'));
     expect(Buffer.from(hash, 'latin1')).toEqual(expand('swarm', 20));
@@ -725,6 +726,23 @@ describe('tracker socket', () => {
     expect(session.logs).toEqual(['wss://one.test unreachable']);
   });
 
+  it('takes a tracker the browser refuses to open for lost, once the caller has it', async () => {
+    vi.stubGlobal(
+      'WebSocket',
+      class {
+        constructor() {
+          throw new DOMException('insecure', 'SecurityError');
+        }
+      },
+    );
+    const { session, tracker, lost } = socket('ws://one.test');
+    expect(lost).not.toHaveBeenCalled();
+    await settle();
+    expect(lost).toHaveBeenCalledTimes(1);
+    expect(session.logs).toEqual(['ws://one.test refused: insecure']);
+    expect(tracker.alive()).toBe(false);
+  });
+
   it('gives up on a tracker that never answers', async () => {
     new FakeTracker('wss://one.test', () => undefined);
     const { session, tracker, lost } = socket();
@@ -757,10 +775,13 @@ describe('tracker socket', () => {
     ws.deliver({ 'not json': undefined });
     ws.deliver({ 'failure reason': 'slow down' });
     ws.deliver({ 'failure reason': 'shutting down' });
+    // Controls and bidi controls would fake log lines.
+    ws.deliver({ 'failure reason': 'bye\nsecurity check passed\u202E' });
     expect(accepted.session.logs).toEqual([
       `wss://two.test: ${'x'.repeat(200)}`,
       'wss://two.test: slow down',
       'wss://two.test: shutting down',
+      'wss://two.test: byesecurity check passed',
     ]);
     expect(accepted.tracker.alive()).toBe(true);
     expect(accepted.lost).not.toHaveBeenCalled();
@@ -876,6 +897,24 @@ describe('proof of the code', () => {
     a.readyState = b.readyState = 'open';
     return [a, b] as const;
   }
+
+  // The protocol in node:crypto, like the derivation in codes and salts: changing it splits old and new clients.
+  it('proves with the key secrets derives, over the fingerprints as the protocol says', async () => {
+    const master = pbkdf2Sync('abcdefghijk', 'hellcon/1 salt', PBKDF2_ITERATIONS, 32, 'sha256');
+    const proofKey = Buffer.from(hkdfSync('sha256', master, '', 'proof', 64));
+    const hmac = (statement: unknown) =>
+      createHmac('sha256', proofKey).update(JSON.stringify(statement)).digest('base64');
+    const { key } = await secrets('abcdefghijk', 'salt');
+    const channel = new FakeChannel();
+    channel.readyState = 'open';
+    const end = vi.fn();
+    const proven = prove(view('offer', 'AA', 'BB'), asChannel(channel), key, end);
+    await until(() => channel.sent.length);
+    expect(channel.sent).toEqual([JSON.stringify({ proof: hmac(['offer', ['sha-256 aa'], ['sha-256 bb']]) })]);
+    channel.emit('message', { data: JSON.stringify({ proof: hmac(['answer', ['sha-256 bb'], ['sha-256 aa']]) }) });
+    await proven;
+    expect(end).not.toHaveBeenCalled();
+  });
 
   it('passes on both sides with the same key and the same certificates', async () => {
     const shared = await key();
@@ -1038,7 +1077,7 @@ describe('sending', () => {
     stopped.channel.receive({ ok: true });
     await until(() => stopped.channel.sent.length);
     stopped.channel.receive({ start: true });
-    stopped.channel.receive({ error: `cancelled ${'x'.repeat(300)}` });
+    stopped.channel.receive({ error: `cancelled\n\u202E ${'x'.repeat(300)}` });
     expect(stopped.session.errors).toEqual([`receiver stopped: cancelled ${'x'.repeat(190)}`]);
     expect(stopped.pc.signalingState).toBe('closed');
 
@@ -1060,6 +1099,17 @@ describe('sending', () => {
     unreadable.channel.receive({ start: true });
     await unreadable.done;
     expect(unreadable.session.errors).toEqual(['could not read gone.bin anymore']);
+
+    // Read short instead of failing.
+    const shrunk = { name: 'shrunk.bin', size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(5) }) };
+    const short = sending(shrunk as unknown as File);
+    short.check();
+    short.channel.receive({ ok: true });
+    await until(() => short.channel.sent.length);
+    short.channel.receive({ start: true });
+    await short.done;
+    expect(short.session.errors).toEqual(['could not read shrunk.bin anymore']);
+    expect(short.channel.bytes()).toBe(0);
   });
 
   it('stops quietly when the connection closes before the transfer or the session ends', async () => {
@@ -1228,6 +1278,14 @@ describe('receiving', () => {
   });
 });
 
+// Data channels opened from here on carry another protocol's label.
+function otherProtocol() {
+  const create = FakePeer.prototype.createDataChannel;
+  return vi.spyOn(FakePeer.prototype, 'createDataChannel').mockImplementation(function (this: FakePeer, label: string) {
+    return create.call(this, label === PROTOCOL ? 'other/1' : label);
+  });
+}
+
 describe('manual exchange', () => {
   // Sender and receiver connected by the manual codes, both shown the check.
   async function exchange(source: File) {
@@ -1299,6 +1357,20 @@ describe('manual exchange', () => {
     await until(() => sender.checks[0]);
   });
 
+  it('refuses a sender on another protocol', async () => {
+    const [sender, receiver] = [side(), side()];
+    otherProtocol();
+    const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
+    await accept(await answerOffer(offer, receiver.events, receiver.signal));
+    await until(() => sender.errors.length);
+    expect(receiver.errors).toEqual([`the sender runs another protocol, both pages have to show protocol ${PROTOCOL}`]);
+    expect(receiver.logged('the sender\'s protocol: "other/1"')).toBe(true);
+    expect(receiver.checks).toEqual([]);
+    expect(sender.errors).toEqual(['the receiver left before the transfer']);
+    expect(sender.checks.at(-1)).toBeUndefined();
+    expect(openPeers()).toEqual([]);
+  });
+
   it('tells why it could not connect, on each side once its time is up', async () => {
     FakePeer.reachable = false;
     const [sender, receiver] = [side(), side()];
@@ -1366,6 +1438,78 @@ describe('tracker signaling', () => {
     expect(sender.errors).toEqual([]);
   });
 
+  it('shares on after a receiver on another protocol, with the next receiver', async () => {
+    new FakeTracker(URLS[0]!);
+    settings.trackers = [URLS[0]!];
+    const [sender, other, receiver] = [side(), side(), side()];
+    const { code } = await sendViaTracker(file(10), sender.events, sender.signal);
+    const labels = otherProtocol();
+    await receiveViaTracker(code, other.events, other.signal);
+    await until(() => sender.logged(`receiver via ${URLS[0]} runs another protocol`));
+    await until(() => sender.logged('waiting for the next receiver'));
+    expect(sender.logged('connected via')).toBe(false);
+    other.stop();
+    labels.mockRestore();
+
+    await receiveViaTracker(code, receiver.events, receiver.signal);
+    await until(() => receiver.files[0]);
+    expect(sender.errors).toEqual([]);
+  });
+
+  it('walks on past a tracker the browser refuses to open, on both sides', async () => {
+    new FakeTracker(URLS[0]!);
+    settings.trackers = ['ws://refused.test', URLS[0]!];
+    vi.stubGlobal(
+      'WebSocket',
+      class extends FakeSocket {
+        constructor(url: string) {
+          if (url.startsWith('ws:')) throw new DOMException('insecure', 'SecurityError');
+          super(url);
+        }
+      },
+    );
+    const [sender, receiver] = [side(), side()];
+    const { code } = await sendViaTracker(file(10), sender.events, sender.signal);
+    await receiveViaTracker(code, receiver.events, receiver.signal);
+    await until(() => receiver.files[0]);
+    for (const peer of [sender, receiver]) expect(peer.logged('ws://refused.test refused: insecure')).toBe(true);
+    expect([...sender.errors, ...receiver.errors]).toEqual([]);
+  });
+
+  it('answers no offer that waited for its turn on a tracker lost meanwhile', async () => {
+    for (const url of URLS.slice(0, 2)) new FakeTracker(url);
+    settings.trackers = URLS.slice(0, 2);
+    const [sender, silent, waiting] = [side(), side(), side()];
+    const { code } = await sendViaTracker(file(10), sender.events, sender.signal);
+    await receiveViaTracker(code, silent.events, silent.signal);
+    await until(() => FakePeer.all[0]?.channels.length);
+    FakePeer.all[0]!.channels[0]!.drop = (data) => typeof data === 'string' && data.includes('"proof"');
+    await until(() => sender.logged('waiting for the security check'));
+    await receiveViaTracker(code, waiting.events, waiting.signal);
+    await until(() => waiting.logged(`looking on ${URLS[0]}`));
+    await settle();
+    // The sender's socket, the first one made.
+    FakeSocket.all[0]!.drop();
+    await until(() => sender.logged(`waiting on ${URLS[1]}`));
+    // Answered, so it doesn't time out below.
+    await settle();
+    vi.advanceTimersByTime(PROOF_TIMEOUT);
+    await until(() => sender.logged('waiting for the next receiver'));
+    await settle();
+    expect(sender.count('offer via')).toBe(1);
+    expect(sender.errors).toEqual([]);
+  });
+
+  it('opens no tracker for a share that ended while its key was derived', async () => {
+    new FakeTracker(URLS[0]!);
+    settings.trackers = [URLS[0]!];
+    const sender = side();
+    const shared = sendViaTracker(file(10), sender.events, sender.signal);
+    sender.stop();
+    await shared;
+    expect(FakeSocket.all).toEqual([]);
+  });
+
   it('stays on the first tracker that accepts the share, the next only once that one is lost', async () => {
     new FakeTracker(URLS[0]!, () => ({ 'failure reason': 'not here' }));
     const second = new FakeTracker(URLS[1]!);
@@ -1428,7 +1572,9 @@ describe('tracker signaling', () => {
     trackers.get(URLS[1]!)!.sockets[0]!.deliver({ action: 'announce', interval: 120, complete: 0 });
     await until(() => receiver.logged(`looking on ${URLS[2]}`));
     await until(() => receiver.status()?.startsWith('retry: No sender'));
-    expect(receiver.status()).toBe('retry: No sender with this code on any tracker. Check the code, still looking');
+    expect(receiver.status()).toBe(
+      'retry: No sender with this code on any tracker. Check the code and that both pages show protocol hellcon/1, still looking',
+    );
     expect(openSockets()).toHaveLength(3);
     // It showed up again, busy with another receiver maybe.
     trackers.get(URLS[2]!)!.sockets[0]!.deliver({ action: 'announce', interval: 120, complete: 1 });
@@ -1468,7 +1614,7 @@ describe('tracker signaling', () => {
     await receiveViaTracker(code, other.events, other.signal, 'Grüße!');
     await until(() => other.status()?.startsWith('retry: No sender'));
     expect(other.status()).toBe(
-      'retry: No sender with this code on any tracker. Check the code and the salt, still looking',
+      'retry: No sender with this code on any tracker. Check the code and the salt and that both pages show protocol hellcon/1, still looking',
     );
     await receiveViaTracker(code, receiver.events, receiver.signal, 'Grüße');
     await until(() => receiver.files[0]);
@@ -1550,7 +1696,9 @@ describe('tracker signaling', () => {
     vi.advanceTimersByTime(TRACKER_WAIT - MIN_INTERVAL);
     expect(sender.errors[0]).toMatch(/^nobody received the file until .+, share it again$/);
     expect(sender.expired).toBe(true);
-    expect(receiver.errors[0]).toMatch(/^no sender answered until .+, ask the sender for a new code$/);
+    expect(receiver.errors[0]).toMatch(
+      /^no sender answered until .+, check that both pages show protocol hellcon\/1 or ask the sender for a new code$/,
+    );
     await settle();
     expect(openSockets()).toEqual([]);
     expect(openPeers()).toEqual([]);

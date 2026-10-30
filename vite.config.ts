@@ -23,6 +23,8 @@ export default defineConfig({
   // The dev server would inline small images like gitea.svg as data: URLs, which index.html's
   // Content-Security-Policy blocks. The production build links them as files either way.
   build: { assetsInlineLimit: 0 },
+  // Relative links, so the build works under any path, not only at the root of a host.
+  base: './',
   // Playwright runs e2e.spec.ts and backend/, which Vitest would pick up too.
   test: { include: ['src/**/*.test.ts'] },
 });

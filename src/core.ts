@@ -13,8 +13,8 @@ export const DEFAULT_STUN_SERVERS = [
   'stun:stun.nextcloud.com:443',
 ];
 
-// App.vue uses the settings and their defaults, randomCode, formatTime, the types and the sessions
-// at the end. src/core.test.ts also tests the other exports on their own, biome.json keeps them to it:
+// App.vue uses the settings and their defaults, PROTOCOL, randomCode, formatTime, the types and the
+// sessions at the end. src/core.test.ts also tests the other exports on their own, biome.json keeps them to it:
 // a new one goes on its list there.
 
 // Without STUN only local addresses are offered: works on the same network or VPN, contacts nobody.
@@ -28,7 +28,8 @@ export const settings = {
 export const CHUNK_SIZE = 16 * 1024;
 export const MAX_BUFFERED = 1024 * 1024;
 // The receiving side can't pause a data channel, so it reports how much the download manager has
-// read and the sender keeps at most this much unread, else a slow disk fills the receiver's RAM.
+// read and the sender keeps at most this much unread, else a slow disk fills the receiver's RAM. The
+// receiver holds the sender to it and CHUNK_SIZE, raising either takes a new PROTOCOL.
 export const WINDOW = 8 * 1024 * 1024;
 const ICE_GRACE = 300;
 const ICE_TIMEOUT = 5000;
@@ -55,8 +56,16 @@ export const CONNECT_TIMEOUT = 30_000;
 // The manual receiver waits this long for the sender to connect, it has to get the answer first.
 export const TRACKER_WAIT = 6 * 60_000;
 export const MIN_INTERVAL = 30_000;
-// OWASP's recommendation for PBKDF2-SHA-256. Changing it splits old and new clients into separate swarms.
+// OWASP's recommendation for PBKDF2-SHA-256. Changing it takes a new PROTOCOL.
 export const PBKDF2_ITERATIONS = 600_000;
+// Goes into the key derivation, see secrets: sides on different versions end up in different swarms
+// and never meet, the receiver only finds no sender. The manual exchange has no derivation, the data
+// channel's label carries it there and the side it reaches checks it. The page shows it, so the two
+// can compare. Every change that breaks sharing between versions takes a new one: the code and its
+// salt, the derivation, the signaling, the data channel's messages and its flow control. A fork that
+// changes any of them takes a name of its own, two forks would otherwise share a version that means
+// different things.
+export const PROTOCOL = 'hellcon/1';
 // A tracker peer that connects but proves no code gives up its turn after this. Signing takes
 // milliseconds, a peer that knows the code is never near it.
 export const PROOF_TIMEOUT = 10_000;
@@ -304,7 +313,7 @@ export const formatTime = (time: number) =>
 // so the same one comes back every ~6 hours. The receiver takes the window with that character nearest
 // its own clock's: both sides agree on the window even with clocks hours apart, and a code lasts
 // TRACKER_WAIT from the click whenever in its window that was.
-// Its own constant, not TRACKER_WAIT: changing it splits old and new clients into separate swarms.
+// Its own constant, not TRACKER_WAIT: changing it takes a new PROTOCOL.
 export const SALT_WINDOW = 6 * 60_000;
 export const CODE_LENGTH = 11;
 const clockWindow = (time: number) => Math.floor(time / SALT_WINDOW);
@@ -343,7 +352,9 @@ export function codeSalt(code: string, own?: string) {
 // clock's salt limits a table to the shares of one window, for 62¹⁰ codes it takes over a million GPU
 // years. An own salt nobody can predict leaves guessing while the share lasts. NFC, an ü typed on one
 // system can be other bytes than on the next. HKDF splits the result, the public info_hash tells
-// nothing about the keys: one seals the signaling, see seal, one proves the connection.
+// nothing about the keys: one seals the signaling, see seal, one proves the connection. The PROTOCOL
+// goes in front of the salt, each version gets swarms and keys of its own. The proof's HMAC key takes
+// the hash's block size without a length given, 64 bytes.
 export async function secrets(code: string, salt: string) {
   const text = new TextEncoder();
   const password = await crypto.subtle.importKey('raw', text.encode(code), 'PBKDF2', false, ['deriveBits']);
@@ -351,7 +362,7 @@ export async function secrets(code: string, salt: string) {
     {
       name: 'PBKDF2',
       hash: 'SHA-256',
-      salt: text.encode(`hellcon ${salt.normalize('NFC')}`),
+      salt: text.encode(`${PROTOCOL} ${salt.normalize('NFC')}`),
       iterations: PBKDF2_ITERATIONS,
     },
     password,
@@ -624,7 +635,7 @@ export async function sendFile(
       events.progress(file.size, file.size);
       stop();
     } else if (typeof message?.error === 'string') {
-      stop(`receiver stopped: ${message.error.slice(0, 200)}`);
+      stop(`receiver stopped: ${message.error.replace(HIDDEN, '').slice(0, 200)}`);
     }
     wake();
   };
@@ -672,7 +683,9 @@ export async function sendFile(
       .slice(offset, offset + CHUNK_SIZE)
       .arrayBuffer()
       .catch(() => undefined);
-    if (!chunk) return stop(`could not read ${file.name} anymore`);
+    // A browser may read a file that shrank meanwhile short instead of failing.
+    if (chunk?.byteLength !== Math.min(CHUNK_SIZE, file.size - offset))
+      return stop(`could not read ${file.name} anymore`);
     if (!open()) return;
     channel.send(chunk);
   }
@@ -842,7 +855,7 @@ export async function createOffer(file: File, events: Events, signal: AbortSigna
   events = live(events, signal);
   events.status('start', 'Creating the offer');
   const pc = await createPeerConnection(signal);
-  const channel = pc.createDataChannel('file');
+  const channel = pc.createDataChannel(PROTOCOL);
   channel.onopen = () =>
     sendFile(pc, channel, file, events, connected(pc, channel, 'manual exchange', 'receiver', events), signal);
   const wait = failUnconnected(pc, () => channel.readyState !== 'connecting', events, signal, 'receiver');
@@ -878,6 +891,11 @@ export async function answerOffer(offer: string, events: ReceiveEvents, signal: 
     // The sender's file channel, anything more is none of ours.
     if (opened) return;
     opened = true;
+    if (channel.label !== PROTOCOL) {
+      events.log(`the sender's protocol: ${JSON.stringify(channel.label.replace(HIDDEN, '').slice(0, 100))}`);
+      pc.close();
+      return events.error(`the sender runs another protocol, both pages have to show protocol ${PROTOCOL}`);
+    }
     receiveFile(pc, channel, events, connected(pc, channel, 'manual exchange', 'sender', events), signal);
   };
   const wait = failUnconnected(pc, () => opened, events, signal, 'sender');
@@ -908,7 +926,15 @@ export function trackerSocket(
   lost: () => void,
   again: () => void,
 ) {
-  const ws = new WebSocket(url);
+  let ws: WebSocket;
+  try {
+    ws = new WebSocket(url);
+  } catch (error) {
+    // Chromium refuses e.g. ws: on an https page right away, Firefox only closes the socket. Lost all
+    // the same, once the caller has it.
+    ws = Object.assign(new EventTarget(), { close: () => {} }) as unknown as WebSocket;
+    queueMicrotask(() => end(`${url} refused: ${error instanceof Error ? error.message : error}`));
+  }
   let opened = false;
   let accepted = false;
   let closed = false;
@@ -968,7 +994,7 @@ export function trackerSocket(
       }
       return void message(msg);
     }
-    reject(`${url}: ${failure.slice(0, 200)}`);
+    reject(`${url}: ${failure.replace(HIDDEN, '').slice(0, 200)}`);
   });
   // A problem with the tracker's message: the end before acceptance, after it only that message's.
   const reject = (reason: string) => {
@@ -1090,6 +1116,8 @@ export async function sendViaTracker(file: File, events: SendEvents, signal: Abo
     const timeout = setTimeout(unconnected, CONNECT_TIMEOUT);
     pc.ondatachannel = ({ channel }) => {
       if (settled) return;
+      // Only a fork that kept the name derives these keys.
+      if (channel.label !== PROTOCOL) return giveUp(`receiver via ${url} runs another protocol`);
       settled = true;
       clearTimeout(timeout);
       const handshake = connected(pc, channel, url, 'receiver', events, next, key);
@@ -1141,7 +1169,11 @@ export async function sendViaTracker(file: File, events: SendEvents, signal: Abo
         if (signal.aborted || !tracker.alive()) return;
         if (sdp === undefined) return tracker.note(`offer without the code via ${url}`);
         const offer = { offer: { sdp }, peer_id: msg.peer_id, offer_id: msg.offer_id };
-        if (busy) waiting = () => answer(tracker.ws, url, offer);
+        // A lost tracker would take no answer, a receiver that came by it looks on the next one.
+        if (busy)
+          waiting = async () => {
+            if (tracker.alive()) await answer(tracker.ws, url, offer);
+          };
         else void answer(tracker.ws, url, offer);
       },
       () => {
@@ -1159,7 +1191,8 @@ export async function sendViaTracker(file: File, events: SendEvents, signal: Abo
     trackers.push(tracker);
   }
 
-  join(0);
+  // Ended while the key was derived.
+  if (!signal.aborted) join(0);
   return { code, until };
 }
 
@@ -1208,7 +1241,7 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
   const nobody = () =>
     hint
       ? `no sender connected until ${formatTime(until)}: ${hint}`
-      : `no sender answered until ${formatTime(until)}, ${ownSalt === undefined ? '' : 'check that both of you use the same salt or '}ask the sender for a new code`;
+      : `no sender answered until ${formatTime(until)}, check that both pages show protocol ${PROTOCOL}${ownSalt === undefined ? '' : ' and you use the same salt'} or ask the sender for a new code`;
   // Without a sender connected the search is over, every offer goes.
   const end = (reason: string) => {
     expiry.close();
@@ -1253,7 +1286,7 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
     entry.pc = pc;
     // Meanwhile the download may have started or the search ended.
     if (signal.aborted || started || expired) return pc.close();
-    const channel = pc.createDataChannel('file');
+    const channel = pc.createDataChannel(PROTOCOL);
     const offerId = randomBinary(20);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     // Unless another offer is connected, next replaces this one then.
@@ -1322,7 +1355,7 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
                 if (none)
                   events.status(
                     'retry',
-                    `No sender with this code on any tracker. Check the code${ownSalt === undefined ? '' : ' and the salt'}, still looking`,
+                    `No sender with this code on any tracker. Check the code${ownSalt === undefined ? '' : ' and the salt'} and that both pages show protocol ${PROTOCOL}, still looking`,
                   );
                 else if (failure) events.status('retry', `${failure}. Looking again`);
                 else events.status('wait', `Found the share on ${host(url)}, waiting for the sender to answer`);
