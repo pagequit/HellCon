@@ -117,7 +117,8 @@ Then serve the `dist/` folder, with these requirements:
   HellCon must reach it unchanged, so don't rewrite them to `index.html`.
 
 Recommended, as response headers, a `<meta>` can't set them (`index.html` sets
-`Referrer-Policy: no-referrer` itself):
+`Referrer-Policy: no-referrer` and the rest of its Content-Security-Policy itself, which keeps out
+scripts and styles from elsewhere but allows connections to any tracker):
 
 ```
 Content-Security-Policy: frame-ancestors 'none'
