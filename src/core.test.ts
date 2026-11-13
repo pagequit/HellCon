@@ -1496,7 +1496,8 @@ describe('tracker signaling', () => {
     vi.advanceTimersByTime(PROOF_TIMEOUT);
     await until(() => sender.logged('waiting for the next receiver'));
     await settle();
-    expect(sender.count('offer via')).toBe(1);
+    // The silent one may come back by the next tracker meanwhile, its new channel proves the code.
+    expect(sender.count(`offer via ${URLS[0]}`)).toBe(1);
     expect(sender.errors).toEqual([]);
   });
 
