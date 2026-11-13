@@ -411,6 +411,12 @@ label strong,
   overflow-wrap: anywhere;
 }
 
+/* A dropped folder, refused */
+#not-a-file {
+  color: var(--color-secondary-text);
+  overflow-wrap: anywhere;
+}
+
 /* How the session is doing, below the file on its side. Until the transfer starts a pill passes
    through the bar, blue, or pink while it tries again after a failure. Then the transfer's progress,
    green once done, muted once stopped, pink for an error. The line below says what. */
