@@ -142,6 +142,22 @@ and coturn as STUN server. `backend/compose.yaml` says how to set them up.
 If you change how HellCon talks to the other side, e.g. the code, the encryption or the messages,
 give `PROTOCOL` in `src/core.ts` a name of your own, e.g. `yourname/1`, and count up from there.
 
+## Run the tests
+
+After installing dependencies, install the browsers used by the tests:
+
+```sh
+pnpm run test:install
+pnpm test
+```
+
+Run `pnpm run test:install` again whenever an update changes Playwright's version. Each version needs
+matching browser binaries; `pnpm update` updates the packages but doesn't download those browsers.
+If tests report "Executable doesn't exist", this is the missing step.
+
+`pnpm test` runs the unit, tracker and Chromium/Firefox tests. The live connection tests need internet
+access. `pnpm run test:large` also exercises 2.5 GiB transfers and 40 second stalls.
+
 ## Not planned
 
 These were considered and decided against, please don't ask for them without a new reason. HellCon

@@ -793,6 +793,40 @@ for (const name of Object.keys(BROWSERS)) {
     });
   });
 
+  test(`cancel: ${name} forgets a download that failed before its navigation`, async () => {
+    const page = await open(name);
+    await expect
+      .poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('download/'))?.active))
+      .toBe(true);
+    const status = await page.evaluate(async () => {
+      // Hold the worker like startDownload, but do not navigate to the download before it fails.
+      const frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.src = 'download/';
+      const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      document.body.append(frame);
+      await loaded;
+      const client = frame.contentWindow!;
+      const worker = client.navigator.serviceWorker.controller!;
+      const id = crypto.randomUUID();
+      const { port1, port2 } = new MessageChannel();
+      try {
+        const reply = () => new Promise((resolve) => (port1.onmessage = ({ data }) => resolve(data)));
+        const ready = reply();
+        worker.postMessage({ id, version: 1, name: 'cancelled.bin', size: 1 }, [port2]);
+        if ((await ready) !== 'ready') throw new Error('worker did not prepare the download');
+        const failed = reply();
+        worker.postMessage({ id, error: 'stopped' });
+        if ((await failed) !== 'failed') throw new Error('worker did not fail the download');
+        return (await client.fetch(new URL(id, client.location.href))).status;
+      } finally {
+        port1.close();
+        frame.remove();
+      }
+    });
+    expect(status).toBe(404);
+  });
+
   test(`cancel: ${name} stops receiving when the download is cancelled`, async () => {
     const [sender, receiver] = await Promise.all([open(name), open(name)]);
     const source = await payload(Buffer.alloc(RUNNING_SIZE));

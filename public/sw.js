@@ -28,6 +28,8 @@ function watch(id, download) {
 function forget(id) {
   clearTimeout(downloads.get(id)?.watchdog);
   downloads.delete(id);
+  // A failure can precede the download navigation, which would otherwise remove this response.
+  responses.delete(id);
 }
 
 function open(id, { version, name, size }, port) {

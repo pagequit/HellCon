@@ -801,10 +801,14 @@ export function receiveFile(
       events.status('wait', 'Click Download to save the file');
       events.incoming({ ...meta, download });
     } else if (downloading && !complete) {
+      const expected = Math.min(CHUNK_SIZE, meta!.size - received);
       received += data.byteLength;
       if (received > meta!.size) return fail('the sender sent more than it offered');
       // sendFile never has more than WINDOW unread plus the chunk it just sent.
       if (received - read > WINDOW + CHUNK_SIZE) return fail('the sender ignored the flow control');
+      // sendFile uses full chunks except the last. Enforce that so the byte window also bounds the
+      // number of queued buffers: empty or tiny chunks would otherwise exhaust memory inside it.
+      if (data.byteLength !== expected) return fail('the sender sent an invalid chunk size');
       saving!.write(data);
       if (received === meta!.size) receivedAll();
     }
@@ -1143,6 +1147,9 @@ export async function sendViaTracker(file: File, events: SendEvents, signal: Abo
       return giveUp(`unusable offer via ${url}: ${error}`);
     }
     if (settled) return;
+    // Gathering and sealing are asynchronous: the session or tracker can end while they run.
+    // Release this turn too, so a receiver on the next tracker doesn't wait for CONNECT_TIMEOUT.
+    if (signal.aborted || ws.readyState !== WebSocket.OPEN) return giveUp(`tracker ${url} closed before the answer`);
     announce(ws, hash, peerId, {
       left: 0,
       to_peer_id: msg.peer_id,

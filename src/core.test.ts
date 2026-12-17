@@ -230,6 +230,7 @@ const trackers = new Map<string, FakeTracker>();
 
 // A tracker socket, to the FakeTracker of its URL. Without one the URL is unreachable.
 class FakeSocket extends Target {
+  static readonly OPEN = 1;
   static all: FakeSocket[] = [];
   readyState = 0;
   constructor(readonly url: string) {
@@ -1230,10 +1231,32 @@ describe('receiving', () => {
     expect(download.ended).toBe(true);
   });
 
+  it('rejects empty, short nonfinal and oversized chunks before queuing them', async () => {
+    for (const size of [0, 1, CHUNK_SIZE + 1]) {
+      const { channel, session, download } = await downloading(2 * CHUNK_SIZE);
+      channel.receive(new ArrayBuffer(size));
+      // Even if more messages were already on their way, none reaches the failed download.
+      channel.receive(new ArrayBuffer(CHUNK_SIZE));
+      expect(download.chunks).toHaveLength(0);
+      expect(download.failed).toBe('the sender sent an invalid chunk size');
+      expect(session.errors).toEqual(['download failed: the sender sent an invalid chunk size']);
+      expect(channel.readyState).toBe('closed');
+    }
+  });
+
+  it('accepts a short final chunk', async () => {
+    const { channel, session, download } = await downloading(CHUNK_SIZE + 1);
+    channel.receive(new ArrayBuffer(CHUNK_SIZE));
+    channel.receive(new ArrayBuffer(1));
+    expect(download.chunks.map((chunk) => chunk.byteLength)).toEqual([CHUNK_SIZE, 1]);
+    expect(download.ended).toBe(true);
+    expect(session.errors).toEqual([]);
+  });
+
   it('fails the download on more bytes than offered or beyond the window', async () => {
     for (const [size, chunks, reason] of [
-      [10, [6, 5], 'the sender sent more than it offered'],
-      [4 * WINDOW, [WINDOW, CHUNK_SIZE, 1], 'the sender ignored the flow control'],
+      [CHUNK_SIZE + 1, [CHUNK_SIZE, 2], 'the sender sent more than it offered'],
+      [4 * WINDOW, Array(WINDOW / CHUNK_SIZE + 2).fill(CHUNK_SIZE), 'the sender ignored the flow control'],
     ] as const) {
       const { channel, session, download } = await downloading(size);
       for (const bytes of chunks) channel.receive(new ArrayBuffer(bytes));
@@ -1499,6 +1522,45 @@ describe('tracker signaling', () => {
     // The silent one may come back by the next tracker meanwhile, its new channel proves the code.
     expect(sender.count(`offer via ${URLS[0]}`)).toBe(1);
     expect(sender.errors).toEqual([]);
+  });
+
+  it.each(['abort', 'lost'] as const)('discards an answer sealed after the tracker closed: %s', async (ending) => {
+    const tracker = new FakeTracker(URLS[0]!);
+    const fallback = new FakeTracker(URLS[1]!);
+    settings.trackers = URLS.slice(0, 2);
+    const sender = side();
+    const { code } = await sendViaTracker(file(10), sender.events, sender.signal);
+    const { sealing } = await secrets(code, codeSalt(code));
+    const sdp = await seal(sealing, 'offer', 'v=0\r\na=fingerprint:sha-256 AA\r\n');
+    await until(() => tracker.announced.length);
+    const ws = tracker.sockets[0]!;
+    const send = vi.spyOn(ws, 'send');
+    const sealingStarted = deferred();
+    const release = deferred();
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+      const sealed = await encrypt(...args);
+      sealingStarted.resolve();
+      await release.promise;
+      return sealed;
+    });
+    ws.deliver(relayed({ offer_id: offerId(), offer: { type: 'offer', sdp } }));
+    await sealingStarted.promise;
+    if (ending === 'abort') sender.stop();
+    else {
+      ws.drop();
+      await until(() => fallback.announced.length);
+    }
+    release.resolve();
+    await settle();
+    expect(send).not.toHaveBeenCalled();
+    expect(openPeers()).toEqual([]);
+    if (ending === 'lost') {
+      const receiver = side();
+      await receiveViaTracker(code, receiver.events, receiver.signal);
+      await until(() => receiver.files[0]);
+      expect(sender.errors).toEqual([]);
+    }
   });
 
   it('opens no tracker for a share that ended while its key was derived', async () => {
