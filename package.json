@@ -1,7 +1,7 @@
 {
   "name": "hellcon",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -18,21 +18,21 @@
     "test:large": "LARGE=1 playwright test -g large"
   },
   "dependencies": {
-    "vue": "^3.5.47"
+    "vue": "^3.5.48"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.3",
-    "@playwright/test": "^1.66.0",
+    "@biomejs/biome": "2.6.11",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
-    "@vitejs/plugin-vue": "^6.1.1",
+    "@vitejs/plugin-vue": "^6.1.2",
     "typescript": "~6.0.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
-    "vue-tsc": "^3.4.2",
-    "ws": "8.23.0"
+    "vue-tsc": "^3.4.3",
+    "ws": "8.23.4"
   },
   "engines": {
     "node": ">=26.13.1"
   },
-  "packageManager": "pnpm@12.16.1"
+  "packageManager": "pnpm@12.30.1"
 }

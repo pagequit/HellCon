@@ -28,12 +28,13 @@ const SIZE = 5_000_000;
 const LARGE_SIZE = 2.5 * 2 ** 30;
 // Big enough that the transfer still runs while a test cancels or disconnects.
 const RUNNING_SIZE = 100_000_000;
-// WINDOW, PROBE_TIMEOUT and CONNECT_TIMEOUT in src/core.ts, DOWNLOAD_GRACE in src/download.ts, SILENCE
-// in public/sw.js.
+// WINDOW, PROBE_TIMEOUT and CONNECT_TIMEOUT in src/core.ts, DOWNLOAD_GRACE and KEEPALIVE in
+// src/download.ts, SILENCE in public/sw.js.
 const WINDOW = 8 * 2 ** 20;
 const PROBE_TIMEOUT = 2000;
 const CONNECT_TIMEOUT = 30_000;
 const DOWNLOAD_GRACE = 1000;
+const KEEPALIVE = 10_000;
 const SILENCE = 20_000;
 // Every page's clock starts a second into the salt's window from 12:00 to 12:06 UTC unless a test
 // sets another time, so the test knows when the window of a code ends.
@@ -245,6 +246,34 @@ function dropPings() {
   const post = ServiceWorker.prototype.postMessage as (this: ServiceWorker, ...args: unknown[]) => void;
   ServiceWorker.prototype.postMessage = function (this: ServiceWorker, message: { ping?: boolean }, ...rest) {
     if (!message.ping) post.call(this, message, ...rest);
+  };
+}
+
+// Init script for a page that saves a download: keeps what it posts to its service worker in
+// window.posts, and the page's end of each channel it hands the worker in window.ports, so a test
+// can play the worker's part. The page posts from the hidden frame's worker, the script runs there too.
+function recordDownloads() {
+  type Top = { posts: object[]; ports: MessagePort[]; pairs: Map<MessagePort, MessagePort> };
+  const top = window.top as unknown as Top;
+  if (window === window.top) {
+    top.posts = [];
+    top.ports = [];
+    top.pairs = new Map();
+    const Channel = MessageChannel;
+    window.MessageChannel = class extends Channel {
+      constructor() {
+        super();
+        top.pairs.set(this.port2, this.port1);
+      }
+    };
+  }
+  const post = ServiceWorker.prototype.postMessage as (this: ServiceWorker, ...args: unknown[]) => void;
+  ServiceWorker.prototype.postMessage = function (this: ServiceWorker, message: object, ...rest) {
+    top.posts.push(message);
+    const [transfer] = rest as [Transferable[]?];
+    for (const port of transfer ?? [])
+      if (top.pairs.has(port as MessagePort)) top.ports.push(top.pairs.get(port as MessagePort)!);
+    post.call(this, message, ...rest);
   };
 }
 
@@ -825,6 +854,110 @@ for (const name of Object.keys(BROWSERS)) {
       }
     });
     expect(status).toBe(404);
+  });
+
+  // The worker's half without a page: each download it answers once, failed or finished, and then
+  // forgets it. A download it kept would get its watchdog's silent too, SILENCE later. Not cancelled:
+  // Firefox doesn't pass a cancelled fetch() on to the worker's stream, only a cancelled download.
+  test(`cancel: ${name} the service worker answers each download once and forgets it`, async () => {
+    const page = await open(name);
+    await expect
+      .poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('download/'))?.active))
+      .toBe(true);
+    const answers = await page.evaluate(async (silence) => {
+      // Hold the worker like startDownload, the frame's fetch reads a download like the download manager.
+      const frame = document.createElement('iframe');
+      frame.hidden = true;
+      frame.src = 'download/';
+      const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+      document.body.append(frame);
+      await loaded;
+      const client = frame.contentWindow!;
+      const worker = client.navigator.serviceWorker.controller!;
+      const answers: Record<string, unknown[]> = {};
+      const ports: MessagePort[] = [];
+      try {
+        const start = async (how: string) => {
+          const id = crypto.randomUUID();
+          const { port1, port2 } = new MessageChannel();
+          ports.push(port1);
+          answers[how] = [];
+          const ready = new Promise((resolve) => {
+            port1.onmessage = ({ data }) => {
+              answers[how]!.push(data);
+              resolve(data);
+            };
+          });
+          worker.postMessage({ id, version: 1, name: `${how}.bin`, size: 3 }, [port2]);
+          if ((await ready) !== 'ready') throw new Error(`worker did not prepare the ${how} download`);
+          return id;
+        };
+        const answered = (how: string) =>
+          new Promise<void>((resolve) => {
+            const check = () => (answers[how]!.length > 1 ? resolve() : setTimeout(check, 10));
+            check();
+          });
+        const failed = await start('failed');
+        worker.postMessage({ id: failed, error: 'stopped' });
+        await answered('failed');
+        const finished = await start('finished');
+        const body = client.fetch(new URL(finished, client.location.href)).then((response) => response.arrayBuffer());
+        worker.postMessage({ id: finished, chunk: new Uint8Array([1, 2, 3]).buffer });
+        worker.postMessage({ id: finished, done: true });
+        if ((await body).byteLength !== 3) throw new Error('the finished download lost bytes');
+        await answered('finished');
+        // Past every watchdog, on the real clock: the page's is fake, the worker's is not.
+        await new Promise((resolve) => setTimeout(resolve, silence + 1000));
+        return answers;
+      } finally {
+        for (const port of ports) port.close();
+        frame.remove();
+      }
+    }, SILENCE);
+    expect(answers).toEqual({
+      failed: ['ready', 'failed'],
+      finished: ['ready', 'finished'],
+    });
+  });
+
+  // The page's half on its own: once the receiver failed it, the download reports nothing, whatever
+  // the worker still sends, its frames go and it stops pinging.
+  test(`cancel: ${name} a download the receiver failed reports nothing more and frees the page`, async () => {
+    const page = await open(name, { init: recordDownloads });
+    const result = await page.evaluate(async (path) => {
+      const { startDownload } = await import(path);
+      const top = window as unknown as { posts: { id?: string; error?: string }[]; ports: MessagePort[] };
+      const events: unknown[][] = [];
+      const record =
+        (event: string) =>
+        (...args: unknown[]) =>
+          events.push([event, ...args]);
+      const download = startDownload(
+        { name: 'failed.bin', size: 3 },
+        {
+          read: record('read'),
+          finished: record('finished'),
+          cancelled: record('cancelled'),
+          failed: record('failed'),
+        },
+      );
+      download.fail('stopped');
+      // The worker answers failed, which releases the frames.
+      await new Promise<void>((resolve) => {
+        const check = () =>
+          top.posts.some((post) => post.error) && !document.querySelector('iframe') ? resolve() : setTimeout(check, 10);
+        check();
+      });
+      // What a worker could still send, as if it was already on its way.
+      for (const data of [2 ** 20, 'ready', 'silent'])
+        top.ports[0]!.dispatchEvent(new MessageEvent('message', { data }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return { events, frames: document.querySelectorAll('iframe').length, posts: top.posts.length };
+    }, '/src/download.ts');
+    expect(result).toEqual({ events: [], frames: 0, posts: 2 });
+    // No ping after the release, it would go through the removed frame's worker and get lost.
+    await page.clock.fastForward(2 * KEEPALIVE);
+    expect(await page.evaluate(() => (window as unknown as { posts: object[] }).posts.length)).toBe(2);
   });
 
   test(`cancel: ${name} stops receiving when the download is cancelled`, async () => {

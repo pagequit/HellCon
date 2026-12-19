@@ -42,7 +42,7 @@ services:
   # on IPv4 and IPv6, stun.example.org needs an A and an AAAA record. Browsers hide their own addresses,
   # only STUN reports an IPv6 one, and mobile networks behind carrier NAT often only connect over IPv6.
   coturn:
-    image: coturn/coturn:4.18.0
+    image: coturn/coturn:4.19.2
     network_mode: host
     # Off by default since 4.18, their --no- options are gone: DTLS, the admin CLI, the software
     # attribute, the RFC 3489 MAPPED-ADDRESS and logging each binding request. The image has no config

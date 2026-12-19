@@ -136,9 +136,10 @@ export function startDownload(file: { name: string; size: number }, events: Down
   const post = (message: object, transfer: Transferable[] = []) =>
     void worker.then((worker) => worker?.postMessage({ id, ...message }, transfer));
 
-  // Removed earlier, Chromium keeps a failed download running instead of failing it. A finished
-  // download keeps its own frame for DOWNLOAD_GRACE, that one doesn't hold the worker. Only the first
-  // call counts, a later one would take that frame right away.
+  // Not before the last post went out: posts use the hold frame's ServiceWorker, whose postMessage
+  // throws once that frame is removed. The error lost, the worker never fails the stream and Chromium
+  // keeps the download running. A finished download keeps its own frame for DOWNLOAD_GRACE, that one
+  // doesn't hold the worker. Only the first call counts, a later one would take that frame right away.
   let released = false;
   function release(finished = false) {
     if (released) return;

@@ -1563,6 +1563,76 @@ describe('tracker signaling', () => {
     }
   });
 
+  it.each([
+    ['resolve', 'timeout'],
+    ['reject', 'timeout'],
+    ['resolve', 'failed'],
+    ['reject', 'failed'],
+  ] as const)('keeps the retry turn when old sealing callbacks %s after %s', async (completion, ending) => {
+    const tracker = new FakeTracker(URLS[0]!);
+    settings.trackers = [URLS[0]!];
+    const sender = side();
+    const { code } = await sendViaTracker(file(10), sender.events, sender.signal);
+    const { sealing } = await secrets(code, codeSalt(code));
+    const sdp = await seal(sealing, 'offer', 'v=0\r\na=fingerprint:sha-256 AA\r\n');
+    await until(() => tracker.announced.length);
+    const ws = tracker.sockets[0]!;
+    const send = vi.spyOn(ws, 'send');
+    const baselineTimers = vi.getTimerCount();
+    const sealingStarted = deferred();
+    const release = deferred();
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+      const sealed = await encrypt(...args);
+      sealingStarted.resolve();
+      await release.promise;
+      if (completion === 'reject') throw new Error('late encryption failure');
+      return sealed;
+    });
+    const oldId = offerId();
+    const newId = offerId();
+    ws.deliver(relayed({ offer_id: oldId, offer: { type: 'offer', sdp } }));
+    await sealingStarted.promise;
+    const oldPeer = FakePeer.all[0]!;
+    ws.deliver(relayed({ offer_id: newId, offer: { type: 'offer', sdp } }));
+    await settle();
+    expect(sender.count(`offer via ${URLS[0]}`)).toBe(1);
+    if (ending === 'timeout') vi.advanceTimersByTime(CONNECT_TIMEOUT);
+    else oldPeer.state('failed');
+    await until(() => send.mock.calls.some(([raw]) => JSON.parse(raw).offer_id === newId));
+    const retryPeer = FakePeer.all[1]!;
+    expect(oldPeer.signalingState).toBe('closed');
+    expect(openPeers()).toEqual([retryPeer]);
+    const timerCount = vi.getTimerCount();
+    expect(timerCount).toBe(baselineTimers + 1);
+
+    release.resolve();
+    await settle();
+    // Queued browser events retain the old closure, too: neither may settle again.
+    oldPeer.state('failed');
+    oldPeer.emit('datachannel', { channel: new FakeChannel() });
+    await settle();
+    expect(
+      send.mock.calls
+        .map(([raw]) => JSON.parse(raw))
+        .filter((msg) => msg.answer)
+        .map((msg) => msg.offer_id),
+    ).toEqual([newId]);
+    expect(openPeers()).toEqual([retryPeer]);
+    expect(vi.getTimerCount()).toBe(timerCount);
+    expect(sender.count('waiting for the next receiver')).toBe(1);
+    // A third offer must queue behind the retry; stale next() would have cleared busy.
+    ws.deliver(relayed({ offer_id: offerId(), offer: { type: 'offer', sdp } }));
+    await settle();
+    expect(sender.count(`offer via ${URLS[0]}`)).toBe(2);
+    expect(sender.errors).toEqual([]);
+    sender.stop();
+    vi.advanceTimersByTime(CONNECT_TIMEOUT);
+    await settle();
+    expect(openPeers()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('opens no tracker for a share that ended while its key was derived', async () => {
     new FakeTracker(URLS[0]!);
     settings.trackers = [URLS[0]!];
