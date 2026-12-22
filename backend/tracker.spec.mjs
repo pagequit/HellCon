@@ -271,6 +271,39 @@ test('closes on a message beyond 16 KiB', async () => {
   expect(await client.closed).toBe(1009);
 });
 
+// ws's client, browsers choose their frames themselves.
+async function rawClient() {
+  const client = new ServerSocket(url, { headers: { origin: ORIGIN, 'x-forwarded-for': ip } });
+  const closed = once(client, 'close').then(([code]) => code);
+  await once(client, 'open');
+  return { client, closed };
+}
+
+test('takes a message in up to 16 frames, not more', async () => {
+  const { client, closed } = await rawClient();
+  const text = JSON.stringify({ action: 'announce', info_hash: id(), peer_id: id(), left: 0, numwant: 0 });
+  const parts = Array.from({ length: 16 }, (_, i) => text.slice((i * text.length) / 16, ((i + 1) * text.length) / 16));
+  for (const [i, part] of parts.entries()) client.send(part, { fin: i === 15 });
+  expect(JSON.parse((await once(client, 'message'))[0])).toHaveProperty('interval');
+  for (let i = 0; i < 17; i++) client.send('x', { fin: false });
+  expect(await closed).toBe(1008);
+});
+
+test('closes on a frame that arrives in too many reads', async () => {
+  const { client, closed } = await rawClient();
+  const socket = client._socket;
+  socket.setNoDelay(true);
+  // Text, MAX_MESSAGE long, masked with zeros. Then a byte at a time, each its own read.
+  socket.write(Buffer.from([0x81, 0xfe, 0x40, 0x00, 0, 0, 0, 0]));
+  let code;
+  closed.then((c) => (code = c));
+  for (let i = 0; i < 16 * 1024 && code === undefined; i++) {
+    socket.write('x');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(await closed).toBe(1008);
+});
+
 test('limits the message rate', async () => {
   const client = await open();
   const fields = { action: 'announce', info_hash: id(), peer_id: id(), left: 0 };
@@ -320,6 +353,31 @@ test('limits the signaling from one address across connections', () =>
     await announce(again, second);
     await rejected(again, { ...second, offers: [offer] }, 'too much signaling');
   }));
+
+// The SDP's bytes as the tracker sends them: UTF-8, and escaped in JSON, 23 for the second one.
+for (const [limit, text, count, allowance] of [
+  ['connection', '€'.repeat(5000), 4, String(64 * 1024 * 1024)],
+  ['address', 'é€😀"\u0001\ud800', 2, '46'],
+]) {
+  test(`counts the bytes sent toward the signaling limit per ${limit}`, () =>
+    withEnv({ MAX_FORWARDED_PER_IP: allowance }, async () => {
+      const { hash, sender, receiver } = await swarm();
+      const fields = {
+        action: 'announce',
+        info_hash: hash,
+        peer_id: receiver.id,
+        left: 1,
+        offers: [{ offer_id: id(), offer: sdp('offer', text) }],
+      };
+      for (let i = 0; i < count; i++) {
+        await announce(receiver, fields);
+        expect((await take(sender, (msg) => msg.offer)).offer.sdp).toBe(text);
+      }
+      receiver.ws.send(JSON.stringify(fields));
+      expect(await take(receiver, () => true)).toEqual({ 'failure reason': 'too much signaling' });
+      await receiver.closed;
+    }));
+}
 
 test('limits connections from one address over time, not only at once', () =>
   withEnv({ MAX_CONNECTS_PER_IP: '3' }, async () => {
@@ -441,6 +499,29 @@ test('counts IPv6 by /64, however it is written', async () => {
   expect(await open()).toBeUndefined();
   ip = `2001:db8:${tests}:1::1`;
   expect(await open()).toBeTruthy();
+});
+
+test('shares the IPv4 allowance with every spelling of its mapped IPv6 address', async () => {
+  const address = `192.0.2.${tests}`;
+  for (let i = 0; i < 16; i++) expect(await open({ xff: address })).toBeTruthy();
+  for (const xff of [
+    `::ffff:${address}`,
+    `0:0:0:0:0:ffff:${address}`,
+    `::FFFF:c000:2${tests.toString(16).padStart(2, '0')}`,
+  ]) {
+    expect(await open({ xff })).toBeUndefined();
+  }
+  // Different mapped IPv4 addresses must not collapse into one IPv6 /64.
+  for (let i = 0; i < 16; i++) expect(await open({ xff: `::ffff:c633:${tests.toString(16)}` })).toBeTruthy();
+  expect(await open({ xff: `::ffff:cb00:${tests.toString(16)}` })).toBeTruthy();
+});
+
+test('counts IPv6 with a dotted suffix in the same /64 as its hexadecimal form', async () => {
+  const prefix = `2001:db8:${tests}:3`;
+  for (let i = 0; i < 16; i++) expect(await open({ xff: `${prefix}::192.0.2.${i}` })).toBeTruthy();
+  expect(await open({ xff: `${prefix}::c000:201` })).toBeUndefined();
+  expect(await open({ xff: `${prefix}::198.51.100.1` })).toBeUndefined();
+  expect(await open({ xff: `2001:db8:${tests}:4::192.0.2.1` })).toBeTruthy();
 });
 
 test('ignores X-Forwarded-For without a trusted proxy', () =>

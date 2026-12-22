@@ -21,6 +21,12 @@ const allowed = (origin) =>
 const INTERVAL = 60;
 // A sealed SDP is a few KiB.
 const MAX_MESSAGE = 16 * 1024;
+// ws holds each frame of a message, and each read of a frame still arriving, until the message is
+// complete: a few hundred bytes of heap apiece, however small. With its defaults one connection
+// piled up 3.7 MiB in one-byte pieces, a dozen addresses filled --max-old-space-size. A browser
+// sends MAX_MESSAGE in a frame or a few, a slow link delivers it in a dozen TCP segments or so.
+const MAX_FRAMES = 16;
+const MAX_READS = 32;
 // Per connection: messages within RATE_WINDOW, bytes of SDP it gets forwarded and its lifetime. HellCon
 // gives up a share or a search after 6 minutes.
 const MAX_MESSAGES = 10;
@@ -107,16 +113,24 @@ function clientIp(req) {
   const forwarded = trusted ? header?.split(',').at(-1).trim() : undefined;
   const ip = isIP(forwarded) ? forwarded : peer;
   if (!isIP(ip)) return 'unknown';
-  if (ip.includes('.')) return ip.replace(/^::ffff:/i, '');
-  const [head, tail] = ip.split('::');
+  if (isIP(ip) === 4) return ip;
+  // URL normalizes dotted IPv6 suffixes to hexadecimal too. A zone identifies the interface,
+  // not a different address, and isn't part of a URL's IPv6 literal.
+  const address = new URL(`http://[${ip.split('%')[0]}]`).hostname.slice(1, -1);
+  const [head, tail] = address.split('::');
   const groups = head ? head.split(':') : [];
   if (tail !== undefined) {
     const rest = tail ? tail.split(':') : [];
     groups.push(...Array(Math.max(0, 8 - groups.length - rest.length)).fill('0'), ...rest);
   }
-  return `${groups
+  const words = groups.map((group) => parseInt(group, 16));
+  // IPv4-mapped addresses share the native IPv4 allowance, however they were written.
+  if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff) {
+    return [words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join('.');
+  }
+  return `${words
     .slice(0, 4)
-    .map((group) => parseInt(group, 16).toString(16))
+    .map((word) => word.toString(16))
     .join(':')}::/64`;
 }
 
@@ -189,10 +203,12 @@ function reject(peer, reason) {
 }
 
 function forward(from, to, message, sdp) {
-  from.forwarded += sdp.length;
+  // As sent, not as parsed: JSON escapes a control character in 6 bytes, a quote in 2.
+  const bytes = Buffer.byteLength(JSON.stringify(sdp)) - 2;
+  from.forwarded += bytes;
   if (from.forwarded > MAX_FORWARDED) return reject(from, 'too much signaling');
   const used = usage(from.ip);
-  used.forwarded += sdp.length;
+  used.forwarded += bytes;
   if (used.forwarded > maxForwardedPerIp()) return reject(from, 'too much signaling');
   send(to, message);
 }
@@ -301,7 +317,14 @@ function open(ws, ip) {
   });
 }
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE, clientTracking: false, autoPong: false });
+const wss = new WebSocketServer({
+  noServer: true,
+  maxPayload: MAX_MESSAGE,
+  maxFragments: MAX_FRAMES,
+  maxBufferedChunks: MAX_READS,
+  clientTracking: false,
+  autoPong: false,
+});
 // Plain requests aren't counted below, only upgraded ones are, so Node's own limits keep them from
 // piling up, each one's kernel buffers against mem_limit. Node checks headersTimeout and
 // requestTimeout every connectionsCheckingInterval, 30 s unless set. headersTimeout starts only once
