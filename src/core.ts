@@ -53,7 +53,7 @@ export const CONNECT_TIMEOUT = 30_000;
 // A share, or a receiver looking for one, gives up after this without a download: nobody announces
 // all day for a code nobody uses. Until then both announce again on the interval the tracker names,
 // else it drops them after a few minutes, but not more often than MIN_INTERVAL whatever it names.
-// The manual receiver waits this long for the sender to connect, it has to get the answer first.
+// The manual receiver keeps its prepared answer this long while the users exchange it.
 export const TRACKER_WAIT = 6 * 60_000;
 export const MIN_INTERVAL = 30_000;
 // OWASP's recommendation for PBKDF2-SHA-256. Changing it takes a new PROTOCOL.
@@ -122,16 +122,17 @@ export type ReceiveEvents = Events & {
 
 // Closes it once the session ends, right away if it already did. Closing it earlier lets go of it, else
 // the session would keep every connection a rejected or failed peer left behind until it ends.
-export function own<T extends { close: () => void }>(signal: AbortSignal, resource: T) {
+// onAbort can drain a transfer's last message before closing; resource.close still closes immediately.
+export function own<T extends { close: () => void }>(signal: AbortSignal, resource: T, onAbort?: () => void) {
   const closeResource = resource.close.bind(resource);
   // Without the abort event, WebSocket.close() would take it for a close code and throw.
-  const close = () => closeResource();
-  if (signal.aborted) close();
-  else signal.addEventListener('abort', close, { once: true });
+  const close = onAbort ?? (() => closeResource());
   resource.close = () => {
     signal.removeEventListener('abort', close);
-    close();
+    closeResource();
   };
+  if (signal.aborted) close();
+  else signal.addEventListener('abort', close, { once: true });
   return resource;
 }
 
@@ -258,10 +259,17 @@ export function stunChoice(answers = probe) {
 }
 
 const stun = stunChoice();
+// Once a transfer starts, let it send its stop reason before closing the session's connection.
+const peerStops = new WeakMap<RTCPeerConnection, () => void>();
 
 async function createPeerConnection(signal: AbortSignal) {
   const server = await stun.server(signal);
-  return own(signal, new RTCPeerConnection({ iceServers: server ? [{ urls: server }] : [] }));
+  const pc = new RTCPeerConnection({ iceServers: server ? [{ urls: server }] : [] });
+  return own(signal, pc, () => {
+    const stop = peerStops.get(pc);
+    if (stop) stop();
+    else pc.close();
+  });
 }
 
 // Peers and trackers send JSON objects. Anything else, malformed or not an object, counts as nothing.
@@ -594,6 +602,30 @@ function connected(
   };
 }
 
+// Drain the last messages before closing. A slow uplink can take longer than five seconds, so only
+// give up after five seconds without progress (also bounds the close handshake for a vanished peer).
+// This cleanup keeps running after session abort.
+function closeChannel(pc: RTCPeerConnection, channel: RTCDataChannel) {
+  if (channel.readyState === 'closed') return pc.close();
+  let buffered = channel.bufferedAmount;
+  let progressed = Date.now();
+  const finish = () => {
+    clearInterval(timer);
+    channel.removeEventListener('close', finish);
+    pc.close();
+  };
+  const timer = setInterval(() => {
+    if (channel.readyState === 'closed' || pc.signalingState === 'closed') return finish();
+    const remaining = channel.bufferedAmount;
+    if (remaining < buffered) progressed = Date.now();
+    buffered = remaining;
+    if (Date.now() - progressed >= 5000) return finish();
+    if (!buffered && channel.readyState === 'open') channel.close();
+  }, 1000);
+  channel.addEventListener('close', finish, { once: true });
+  if (!buffered) channel.close();
+}
+
 // Offers the file once checked resolved and the receiver confirmed its own check with { ok }, sends
 // it once the receiver started the download with { start }. Then it answers with { read } progress,
 // { done } once the download manager read the last byte, or { error } when its download was
@@ -614,12 +646,15 @@ export async function sendFile(
   let stopped = false;
   // Every event the send loop can wait for calls this.
   let wake = () => {};
-  const stop = (error?: string) => {
+  const stop = (error?: string, notify?: string) => {
     if (stopped) return;
     stopped = true;
     signal.removeEventListener('abort', abort);
     if (error) events.error(error);
-    pc.close();
+    if (notify && channel.readyState === 'open') {
+      channel.send(JSON.stringify({ error: notify }));
+      closeChannel(pc, channel);
+    } else pc.close();
     wake();
   };
   channel.onmessage = ({ data }) => {
@@ -645,7 +680,8 @@ export async function sendFile(
   channel.addEventListener('close', lost);
   pc.addEventListener('connectionstatechange', () => pc.connectionState === 'failed' && lost());
   channel.addEventListener('bufferedamountlow', () => wake());
-  const abort = () => stop();
+  const abort = () => stop(undefined, typeof signal.reason === 'string' ? signal.reason : 'stopped');
+  peerStops.set(pc, abort);
   signal.addEventListener('abort', abort, { once: true });
   // Also false once the channel closes, its close event may still be on the way.
   const open = () => !stopped && channel.readyState === 'open';
@@ -684,9 +720,11 @@ export async function sendFile(
       .arrayBuffer()
       .catch(() => undefined);
     // A browser may read a file that shrank meanwhile short instead of failing.
-    if (chunk?.byteLength !== Math.min(CHUNK_SIZE, file.size - offset))
-      return stop(`could not read ${file.name} anymore`);
     if (!open()) return;
+    if (chunk?.byteLength !== Math.min(CHUNK_SIZE, file.size - offset)) {
+      const reason = `could not read ${file.name} anymore`;
+      return stop(reason, reason);
+    }
     channel.send(chunk);
   }
   events.log('sent');
@@ -729,7 +767,7 @@ export function receiveFile(
     if (ended) return;
     ended = true;
     reply({ error: reason });
-    channel.close();
+    closeChannel(pc, channel);
     events.error(`download failed: ${reason}`);
   }
 
@@ -746,14 +784,14 @@ export function receiveFile(
         events.progress(file.size, file.size);
         reply({ done: true });
         ended = true;
-        channel.close();
+        closeChannel(pc, channel);
       },
       cancelled: () => {
         events.log('download cancelled');
         events.status('stopped', 'Download cancelled');
         reply({ error: 'download cancelled' });
         ended = true;
-        channel.close();
+        closeChannel(pc, channel);
       },
       failed,
     });
@@ -777,7 +815,9 @@ export function receiveFile(
     downloading = true;
     // Until then closing the connection is all there is to stop, the session does that. Only one
     // download per session, so this never piles up.
-    signal.addEventListener('abort', () => fail('stopped'), { once: true });
+    const abort = () => fail(typeof signal.reason === 'string' ? signal.reason : 'stopped');
+    signal.addEventListener('abort', abort, { once: true });
+    peerStops.set(pc, abort);
     handshake.start();
     events.log(`receiving ${meta!.name}`);
     events.status('transfer', 'Receiving');
@@ -791,8 +831,21 @@ export function receiveFile(
   channel.onmessage = ({ data }) => {
     if (ended || !confirmed) return;
     if (typeof data === 'string') {
+      const message = parse(data);
+      if (typeof message?.error === 'string') {
+        // All bytes are local now; the sender leaving cannot invalidate the remaining disk writes.
+        if (complete) return;
+        const reason = `sender stopped: ${message.error.replace(HIDDEN, '').slice(0, 200)}`;
+        ended = true;
+        saving?.fail(reason);
+        events.incoming();
+        if (downloading) events.error(`download failed: ${reason}`);
+        else handshake.end(reason);
+        pc.close();
+        return;
+      }
       if (meta) return;
-      const { name, size } = parse(data) ?? {};
+      const { name, size } = message ?? {};
       if (typeof name !== 'string' || name.length > MAX_NAME || !Number.isSafeInteger(size) || size < 0) {
         return handshake.end('the sender offered no valid file');
       }
@@ -842,7 +895,9 @@ function failUnconnected(
     if (opened() || pc.signalingState === 'closed') return;
     const hint = stunHint(pc, peer);
     pc.close();
-    events.error(hint ? `could not connect: ${hint}` : 'could not connect, check the codes');
+    events.error(
+      `could not connect: the ${peer} may not have clicked Connect in time; create new codes and click Connect together${hint ? `. Also, ${hint}` : ''}`,
+    );
   };
   pc.addEventListener('connectionstatechange', () => {
     if (pc.connectionState === 'connected') expiry?.close();
@@ -854,7 +909,12 @@ function failUnconnected(
 }
 
 // Manual signaling: the SDP itself is the code, exchanged over any channel the users trust.
-// The sender offers, the receiver answers, no tracker involved.
+// Both sides gather as offerers, so neither starts ICE checks while their codes are being copied.
+// Our single data-only media section needs no codec negotiation. Each remote offer can serve as
+// an answer with an explicit DTLS role: the receiver is active, the sender passive. Fingerprints,
+// ICE credentials and candidates stay exactly as gathered. Both users then click Connect together.
+// A normal local answer would start checks immediately and Firefox fails it after about 5 seconds;
+// leaving that failed connection open does not let a delayed answer recover it.
 export async function createOffer(file: File, events: Events, signal: AbortSignal) {
   events = live(events, signal);
   events.status('start', 'Creating the offer');
@@ -867,19 +927,32 @@ export async function createOffer(file: File, events: Events, signal: AbortSigna
   await gatherIce(pc);
   events.status('wait', 'Send the offer to the receiver and paste their answer below');
 
+  let accepted: string | undefined;
+  let accepting: Promise<void> | undefined;
   return {
     offer: btoa(pc.localDescription!.sdp),
-    // Rejects with a message for the user. After a wrong answer the offer is still good for the right one.
+    // A malformed answer leaves the offer usable. Once the browser accepts an answer, even one
+    // belonging to another offer, a different answer needs a new offer. Repeated clicks are harmless.
     accept: async (answer: string) => {
       const description = decode(answer, 'answer');
       if (pc.signalingState === 'closed') throw new Error('this offer is used up, create a new one');
-      // Already connecting with an earlier answer.
-      if (pc.signalingState !== 'have-local-offer') return;
-      await pc.setRemoteDescription(description).catch(() => {
-        throw new Error('not a valid answer to this offer, copy all of it');
-      });
-      events.status('start', 'Connecting to the receiver');
-      wait(CONNECT_TIMEOUT);
+      if (accepted !== undefined) {
+        if (accepted === description.sdp) return accepting;
+        throw new Error('an answer is already in use, create a new offer');
+      }
+      accepted = description.sdp;
+      accepting = pc
+        .setRemoteDescription(description)
+        .then(() => {
+          events.status('start', 'Connecting to the receiver; ask them to click Connect now');
+          wait(CONNECT_TIMEOUT);
+        })
+        .catch(() => {
+          accepted = undefined;
+          accepting = undefined;
+          throw new Error('not a valid answer to this offer, copy all of it');
+        });
+      return accepting;
     },
   };
 }
@@ -889,6 +962,16 @@ export async function answerOffer(offer: string, events: ReceiveEvents, signal: 
   const description = decode(offer, 'offer');
   events.status('start', 'Creating the answer');
   await downloadsReady();
+  // Validate without installing remote ICE details on the connection that will wait for the user.
+  // Reusing a connection after rolling back this validation stalls gathering in Chromium.
+  const validation = own(signal, new RTCPeerConnection({ iceServers: [] }));
+  try {
+    await validation.setRemoteDescription(description);
+  } catch {
+    throw new Error('not a valid offer, copy all of it');
+  } finally {
+    validation.close();
+  }
   const pc = await createPeerConnection(signal);
   let opened = false;
   pc.ondatachannel = ({ channel }) => {
@@ -903,16 +986,52 @@ export async function answerOffer(offer: string, events: ReceiveEvents, signal: 
     receiveFile(pc, channel, events, connected(pc, channel, 'manual exchange', 'sender', events), signal);
   };
   const wait = failUnconnected(pc, () => opened, events, signal, 'sender');
-  await pc.setRemoteDescription(description).catch(() => {
-    pc.close();
-    throw new Error('not a valid offer, copy all of it');
-  });
+  // Setting a local answer here would start the browser's short ICE timeout before the sender
+  // could receive it. A negotiated channel gathers without opening an extra channel on the peer.
+  const gathering = pc.createDataChannel(PROTOCOL, { negotiated: true, id: 0 });
   await pc.setLocalDescription();
   await gatherIce(pc);
-  wait(TRACKER_WAIT);
-  events.status('wait', 'Send the answer back to the sender, it connects once it has it');
+  gathering.close();
+  // Answers must use the media identifier from the corresponding local offer and its BUNDLE group.
+  const asAnswer = (sdp: string, role: string, offer: string) => {
+    const mid = offer.match(/^a=mid:([a-zA-Z0-9_-]+)\r?$/m)?.[1];
+    let answer = sdp.replace(/^a=setup:actpass\r?$/gm, `a=setup:${role}\r`);
+    if (mid)
+      answer = answer
+        .replace(/^a=mid:[a-zA-Z0-9_-]+\r?$/gm, `a=mid:${mid}\r`)
+        .replace(/^a=group:BUNDLE [a-zA-Z0-9_-]+\r?$/gm, `a=group:BUNDLE ${mid}\r`);
+    return answer;
+  };
+  const local = pc.localDescription!.sdp;
+  const expiry = deadline(signal, () => {
+    pc.close();
+    events.error('the answer expired, create a new one');
+  });
+  events.status('wait', 'Send the answer back, then click Connect on both pages together');
 
-  return btoa(pc.localDescription!.sdp);
+  let connecting: Promise<void> | undefined;
+  return {
+    answer: btoa(asAnswer(local, 'active', description.sdp!)),
+    connect: () => {
+      if (pc.signalingState === 'closed') return Promise.reject(new Error('this answer is used up, create a new one'));
+      connecting ??= pc
+        .setRemoteDescription({
+          type: 'answer',
+          sdp: asAnswer(description.sdp!, 'passive', local),
+        })
+        .then(() => {
+          expiry.close();
+          events.status('start', 'Connecting to the sender; ask them to click Connect now');
+          wait(CONNECT_TIMEOUT);
+        })
+        .catch(() => {
+          expiry.close();
+          pc.close();
+          throw new Error('not a valid offer, create a new one');
+        });
+      return connecting;
+    },
+  };
 }
 
 // A socket to the tracker at url, closed with the session. Messages arrive parsed. A failure reason
@@ -1098,7 +1217,14 @@ export async function sendViaTracker(file: File, events: SendEvents, signal: Abo
     events.log(`offer via ${url}`);
     if (failure) events.status('retry', `${failure}. Trying again, attempt ${attempts}`);
     else events.status('start', 'Receiver found, connecting');
-    const pc = await createPeerConnection(signal);
+    let pc: RTCPeerConnection;
+    try {
+      pc = await createPeerConnection(signal);
+    } catch (error) {
+      events.log(`could not create a connection: ${error}`);
+      next('could not create a connection');
+      return;
+    }
     // Until the data channel opens this ends the turn, from then on connected does.
     let settled = false;
     // Shown until the next receiver connects, an unusable offer doesn't concern the user.
@@ -1251,6 +1377,7 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
       : `no sender answered until ${formatTime(until)}, check that both pages show protocol ${PROTOCOL}${ownSalt === undefined ? '' : ' and you use the same salt'} or ask the sender for a new code`;
   // Without a sender connected the search is over, every offer goes.
   const end = (reason: string) => {
+    expired = true;
     expiry.close();
     for (const { pc, tracker } of offers.values()) {
       tracker?.close();
@@ -1289,7 +1416,13 @@ export async function receiveViaTracker(code: string, events: ReceiveEvents, sig
     const url = urls[i]!;
     const entry: Offer = { lost: false };
     offers.set(i, entry);
-    const pc = await createPeerConnection(signal);
+    let pc: RTCPeerConnection;
+    try {
+      pc = await createPeerConnection(signal);
+    } catch (error) {
+      if (!signal.aborted && !started && !expired) end(`could not create a connection: ${error}`);
+      return;
+    }
     entry.pc = pc;
     // Meanwhile the download may have started or the search ended.
     if (signal.aborted || started || expired) return pc.close();

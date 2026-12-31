@@ -93,7 +93,10 @@ class FakeChannel extends Target {
   peer?: FakeChannel;
   // What this side drops instead of sending.
   drop = (_data: string | ArrayBuffer) => false;
-  constructor(readonly label = PROTOCOL) {
+  constructor(
+    readonly label = PROTOCOL,
+    readonly negotiated = false,
+  ) {
     super();
   }
   set onopen(handler: ((event: Any) => unknown) | null) {
@@ -163,8 +166,8 @@ class FakePeer extends Target {
   getConfiguration() {
     return this.config;
   }
-  createDataChannel(label: string) {
-    const channel = new FakeChannel(label);
+  createDataChannel(label: string, options?: RTCDataChannelInit) {
+    const channel = new FakeChannel(label, options?.negotiated);
     this.channels.push(channel);
     return channel;
   }
@@ -213,15 +216,18 @@ class FakePeer extends Target {
       if (offerer.signalingState === 'closed' || answerer.signalingState === 'closed') return;
       offerer.state('connected');
       answerer.state('connected');
-      for (const channel of offerer.channels) {
-        const end = new FakeChannel(channel.label);
-        answerer.channels.push(end);
-        channel.peer = end;
-        end.peer = channel;
-        answerer.emit('datachannel', { channel: end });
-        end.open();
-        channel.open();
-      }
+      for (const source of [offerer, answerer])
+        for (const channel of source.channels) {
+          if (channel.negotiated || channel.readyState !== 'connecting') continue;
+          const target = source === offerer ? answerer : offerer;
+          const end = new FakeChannel(channel.label);
+          target.channels.push(end);
+          channel.peer = end;
+          end.peer = channel;
+          target.emit('datachannel', { channel: end });
+          end.open();
+          channel.open();
+        }
     });
   }
 }
@@ -1100,6 +1106,7 @@ describe('sending', () => {
     unreadable.channel.receive({ start: true });
     await unreadable.done;
     expect(unreadable.session.errors).toEqual(['could not read gone.bin anymore']);
+    expect(unreadable.channel.json().at(-1)).toEqual({ error: 'could not read gone.bin anymore' });
 
     // Read short instead of failing.
     const shrunk = { name: 'shrunk.bin', size: 10, slice: () => ({ arrayBuffer: async () => new ArrayBuffer(5) }) };
@@ -1129,8 +1136,47 @@ describe('sending', () => {
     await until(() => ended.channel.bytes() === WINDOW);
     ended.session.stop();
     await ended.done;
+    expect(ended.channel.json().at(-1)).toEqual({ error: 'stopped' });
+    await settle();
     expect(ended.pc.signalingState).toBe('closed');
     expect(ended.session.errors).toEqual([]);
+  });
+
+  it('lets a slow buffer drain before closing, but bounds a stalled close handshake', async () => {
+    const { pc, channel, session } = sending(file(10));
+    channel.bufferedAmount = MAX_BUFFERED;
+    const close = vi.spyOn(channel, 'close').mockImplementation(() => {
+      channel.readyState = 'closing';
+    });
+    session.stop();
+    expect(channel.json().at(-1)).toEqual({ error: 'stopped' });
+    // At 64 KiB/s the queued stop reason takes sixteen seconds to get through.
+    for (let second = 0; second < 16; second++) {
+      channel.bufferedAmount -= MAX_BUFFERED / 16;
+      vi.advanceTimersByTime(1000);
+      expect(pc.signalingState).not.toBe('closed');
+    }
+    expect(close).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(4999);
+    expect(pc.signalingState).not.toBe('closed');
+    vi.advanceTimersByTime(1);
+    expect(pc.signalingState).toBe('closed');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['stalled', 'closed'] as const)('cleans up a %s buffer after a stop', async (outcome) => {
+    const { pc, channel, session } = sending(file(10));
+    channel.bufferedAmount = MAX_BUFFERED;
+    vi.spyOn(channel, 'close').mockImplementation(() => {
+      channel.readyState = 'closing';
+    });
+    session.stop();
+    if (outcome === 'closed') {
+      channel.readyState = 'closed';
+      channel.emit('close');
+    } else vi.advanceTimersByTime(5000);
+    expect(pc.signalingState).toBe('closed');
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -1299,6 +1345,13 @@ describe('receiving', () => {
     session.stop();
     expect(download.failed).toBe('stopped');
   });
+
+  it('reports the sender stopping and sanitizes its reason', async () => {
+    const { session, download, channel } = await downloading(10);
+    channel.receive({ error: 'could not read\n\u202E file anymore' });
+    expect(download.failed).toBe('sender stopped: could not read file anymore');
+    expect(session.errors).toEqual(['download failed: sender stopped: could not read file anymore']);
+  });
 });
 
 // Data channels opened from here on carry another protocol's label.
@@ -1315,7 +1368,8 @@ describe('manual exchange', () => {
     const [sender, receiver] = [side(), side()];
     const { offer, accept } = await createOffer(source, sender.events, sender.signal);
     const answer = await answerOffer(offer, receiver.events, receiver.signal);
-    await accept(answer);
+    await accept(answer.answer);
+    await answer.connect();
     await until(() => sender.checks[0] && receiver.checks[0]);
     return { sender, receiver, accept, answer };
   }
@@ -1355,7 +1409,9 @@ describe('manual exchange', () => {
     const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
     // The real one first, the fake one connects too. FakePeer only knows the first.
     const tampered = btoa(`${atob(offer)}m=application\r\na=fingerprint:sha-256 AA:BB\r\n`);
-    await accept(await answerOffer(tampered, receiver.events, receiver.signal));
+    const answer = await answerOffer(tampered, receiver.events, receiver.signal);
+    await accept(answer.answer);
+    await answer.connect();
     await until(() => sender.checks[0] && receiver.checks[0]);
     const [own, peer] = [sender.checks[0]!, receiver.checks[0]!];
     expect(peer.remote).not.toBe(own.local);
@@ -1376,7 +1432,9 @@ describe('manual exchange', () => {
     const sender = side();
     const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
     await expect(accept(btoa('v=0\r\nnothing'))).rejects.toThrow('not a valid answer to this offer, copy all of it');
-    await accept(await answerOffer(offer, receiver.events, receiver.signal));
+    const answer = await answerOffer(offer, receiver.events, receiver.signal);
+    await accept(answer.answer);
+    await answer.connect();
     await until(() => sender.checks[0]);
   });
 
@@ -1384,7 +1442,9 @@ describe('manual exchange', () => {
     const [sender, receiver] = [side(), side()];
     otherProtocol();
     const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
-    await accept(await answerOffer(offer, receiver.events, receiver.signal));
+    const answer = await answerOffer(offer, receiver.events, receiver.signal);
+    await accept(answer.answer);
+    await answer.connect();
     await until(() => sender.errors.length);
     expect(receiver.errors).toEqual([`the sender runs another protocol, both pages have to show protocol ${PROTOCOL}`]);
     expect(receiver.logged('the sender\'s protocol: "other/1"')).toBe(true);
@@ -1394,18 +1454,128 @@ describe('manual exchange', () => {
     expect(openPeers()).toEqual([]);
   });
 
+  it('rejects a different answer after one was accepted, but allows repeated clicks', async () => {
+    FakePeer.reachable = false;
+    const [sender, receiver, other] = [side(), side(), side()];
+    const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
+    const right = await answerOffer(offer, receiver.events, receiver.signal);
+    const wrongOffer = await createOffer(file(10), other.events, other.signal);
+    const wrong = await answerOffer(wrongOffer.offer, other.events, other.signal);
+    const first = accept(wrong.answer);
+    await expect(accept(right.answer)).rejects.toThrow('an answer is already in use, create a new offer');
+    await Promise.all([first, accept(wrong.answer)]);
+    await expect(accept(`\n${wrong.answer}\n`)).resolves.toBeUndefined();
+    await expect(accept(right.answer)).rejects.toThrow('an answer is already in use, create a new offer');
+  });
+
+  it('keeps the answer idle while it is copied and expires it after six minutes', async () => {
+    const [sender, receiver] = [side(), side()];
+    const { offer } = await createOffer(file(10), sender.events, sender.signal);
+    const answer = await answerOffer(offer, receiver.events, receiver.signal);
+    vi.advanceTimersByTime(20_000);
+    expect(receiver.errors).toEqual([]);
+    expect(openPeers().every((peer) => peer.remoteDescription === null)).toBe(true);
+    vi.advanceTimersByTime(TRACKER_WAIT - 20_000);
+    expect(receiver.errors).toEqual(['the answer expired, create a new one']);
+    await expect(answer.connect()).rejects.toThrow('this answer is used up, create a new one');
+    expect(openPeers()).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([0, CHUNK_SIZE])('keeps saving %i received bytes after the sender starts a new session', async (size) => {
+    autoSave = false;
+    const source = file(size);
+    const { sender, receiver } = await exchange(source);
+    sender.checks[0]!.confirm();
+    receiver.checks[0]!.confirm();
+    await until(() => receiver.files[0]);
+    receiver.files[0]!.download();
+    await until(() => saved[0]?.ended && sender.logged('sent'));
+    sender.stop();
+    await settle();
+    expect(saved[0]!.failed).toBeUndefined();
+    expect(receiver.errors).toEqual([]);
+    saved[0]!.events.finished();
+    expect(receiver.status()).toBe('done: Download complete');
+    expect(savedDigest(saved[0]!)).toBe(await fileDigest(source));
+    expect(openPeers()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['finished', 'cancelled'] as const)(
+    'closes a receiver after %s even if the close handshake stalls',
+    async (outcome) => {
+      autoSave = false;
+      const { sender, receiver } = await exchange(file(10));
+      sender.checks[0]!.confirm();
+      receiver.checks[0]!.confirm();
+      await until(() => receiver.files[0]);
+      receiver.files[0]!.download();
+      await until(() => saved[0]?.ended);
+      const pc = openPeers().find((peer) => peer.channels.some((channel) => channel.negotiated))!;
+      const channel = pc.channels.find((channel) => channel.readyState === 'open')!;
+      // The vanished sender neither receives the final reply nor completes channel.close().
+      channel.drop = () => true;
+      vi.spyOn(channel, 'close').mockImplementation(() => {
+        channel.readyState = 'closing';
+      });
+      saved[0]!.events[outcome]();
+      receiver.stop();
+      vi.advanceTimersByTime(5000);
+      expect(pc.signalingState).toBe('closed');
+      expect(saved[0]!.failed).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each(['sender', 'receiver'] as const)('explains a missed Connect click when only the %s connects', async (who) => {
+    const [sender, receiver] = [side(), side()];
+    const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
+    const answer = await answerOffer(offer, receiver.events, receiver.signal);
+    const clicked = who === 'sender' ? sender : receiver;
+    if (who === 'sender') await accept(answer.answer);
+    else await answer.connect();
+    expect(clicked.status()).toContain('click Connect now');
+    vi.advanceTimersByTime(CONNECT_TIMEOUT);
+    expect(clicked.errors).toHaveLength(1);
+    expect(clicked.errors[0]).toContain('may not have clicked Connect in time');
+    expect(clicked.errors[0]).toContain('create new codes and click Connect together');
+  });
+
+  it.each(['sender', 'receiver'] as const)('delivers the stop reason when the %s starts a new session', async (who) => {
+    autoSave = false;
+    const { sender, receiver } = await exchange(file(WINDOW + 1));
+    sender.checks[0]!.confirm();
+    receiver.checks[0]!.confirm();
+    await until(() => receiver.files[0]);
+    receiver.files[0]!.download();
+    await until(() => sender.logged('sending'));
+    const [stopped, peer] = who === 'sender' ? [sender, receiver] : [receiver, sender];
+    stopped.stop();
+    await until(() => peer.errors.length);
+    expect(peer.errors).toEqual([
+      who === 'sender' ? 'download failed: sender stopped: stopped' : 'receiver stopped: stopped',
+    ]);
+    expect(stopped.errors).toEqual([]);
+    await settle();
+    expect(openPeers()).toEqual([]);
+  });
+
   it('tells why it could not connect, on each side once its time is up', async () => {
     FakePeer.reachable = false;
     const [sender, receiver] = [side(), side()];
     const { offer, accept } = await createOffer(file(10), sender.events, sender.signal);
-    await accept(await answerOffer(offer, receiver.events, receiver.signal));
-    const neither =
-      'could not connect: neither side has a public address, between different networks both sides need STUN';
+    const answer = await answerOffer(offer, receiver.events, receiver.signal);
+    await accept(answer.answer);
+    await answer.connect();
     vi.advanceTimersByTime(CONNECT_TIMEOUT);
-    expect(sender.errors).toEqual([neither]);
-    expect(receiver.errors).toEqual([]);
-    vi.advanceTimersByTime(TRACKER_WAIT - CONNECT_TIMEOUT);
-    expect(receiver.errors).toEqual([neither]);
+    for (const session of [sender, receiver]) {
+      expect(session.errors).toHaveLength(1);
+      expect(session.errors[0]).toContain('create new codes and click Connect together');
+      expect(session.errors[0]).toContain(
+        'neither side has a public address, between different networks both sides need STUN',
+      );
+    }
     expect(openPeers()).toEqual([]);
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -1497,6 +1667,56 @@ describe('tracker signaling', () => {
     await until(() => receiver.files[0]);
     for (const peer of [sender, receiver]) expect(peer.logged('ws://refused.test refused: insecure')).toBe(true);
     expect([...sender.errors, ...receiver.errors]).toEqual([]);
+  });
+
+  it('releases the receiver turn when the browser refuses a new connection', async () => {
+    new FakeTracker(URLS[0]!);
+    settings.trackers = [URLS[0]!];
+    let created = 0;
+    vi.stubGlobal(
+      'RTCPeerConnection',
+      class extends FakePeer {
+        constructor(config?: RTCConfiguration) {
+          // First the receiver's offer, then the sender tries to answer it.
+          if (++created === 2) throw new Error('connection limit');
+          super(config);
+        }
+      },
+    );
+    const [sender, first, receiver] = [side(), side(), side()];
+    const { code } = await sendViaTracker(file(10), sender.events, sender.signal);
+    await receiveViaTracker(code, first.events, first.signal);
+    await until(() => sender.logged('could not create a connection'));
+    first.stop();
+    await receiveViaTracker(code, receiver.events, receiver.signal);
+    await until(() => receiver.files[0]);
+    expect(sender.errors).toEqual([]);
+  });
+
+  it.each([1, 2])('ends the receiver search if connection %i cannot be created', async (refused) => {
+    for (const url of URLS) new FakeTracker(url);
+    settings.trackers = URLS;
+    let created = 0;
+    vi.stubGlobal(
+      'RTCPeerConnection',
+      class extends FakePeer {
+        constructor(config?: RTCConfiguration) {
+          if (++created === refused) throw new Error('connection limit');
+          super(config);
+        }
+      },
+    );
+    const receiver = side();
+    await receiveViaTracker(newCode().code, receiver.events, receiver.signal);
+    await until(() => receiver.errors.length);
+    expect(receiver.errors).toEqual(['could not create a connection: Error: connection limit']);
+    await settle();
+    expect(openPeers()).toEqual([]);
+    expect(openSockets()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(TRACKER_WAIT);
+    expect(receiver.errors).toHaveLength(1);
+    expect(created).toBe(refused);
   });
 
   it('answers no offer that waited for its turn on a tracker lost meanwhile', async () => {

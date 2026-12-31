@@ -17,9 +17,9 @@ const DOWNLOAD_GRACE = 1000;
 // to the messages takes a new one, in both files.
 const VERSION = 1;
 
-const downloads = registerDownloads();
-// Reported once the user receives, not as an uncaught error on every visit, e.g. in a private window.
-downloads.catch(() => {});
+let downloads: Promise<void> | undefined;
+// Warm up on the first visit. A transient failure can be retried when the user receives.
+void downloadsReady().catch(() => {});
 
 // Only the first visit has to wait here, updates are picked up per transfer by holdWorker.
 async function registerDownloads() {
@@ -35,16 +35,18 @@ async function registerDownloads() {
 
 // Awaited before receiving starts, so a browser without service workers fails before connecting.
 export function downloadsReady() {
-  return downloads.catch((error) => {
-    throw new Error(`downloads unavailable in this browser: ${error instanceof Error ? error.message : error}`);
+  downloads ??= registerDownloads().catch((error) => {
+    downloads = undefined;
+    throw new Error(`could not prepare downloads, try again: ${error instanceof Error ? error.message : error}`);
   });
+  return downloads;
 }
 
 // A hidden page in the service worker's scope, open for the whole transfer. The worker controlling
 // it gets the chunks, and while it is open the browser can't activate an updated sw.js and stop that
 // worker in the middle of the download.
 async function holdWorker() {
-  await downloads;
+  await downloadsReady();
   const frame = document.createElement('iframe');
   frame.hidden = true;
   frame.src = 'download/';

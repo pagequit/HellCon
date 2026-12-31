@@ -23,8 +23,11 @@ protocol.
 If you'd rather not use a tracker, open **Manual** on both sides. The sender creates an offer, a
 long block of text, and sends it to the receiver any way you like, e.g. a chat or an email. The
 receiver pastes it, creates an answer and sends that back. The sender pastes the answer and clicks
-**Connect**. The offer and answer contain your network addresses, so only share them with the person
-you're sending to. Both sides then compare the security check (see below) and click **Codes match**.
+**Connect** together with the receiver, who also has a **Connect** button. Copy the codes first;
+then coordinate the clicks, since Firefox gives connection checks only a few seconds. Preparing the
+answer keeps it ready for six minutes without starting those checks. The offer and answer contain
+your network addresses, so only share them with the person you're sending to. Both sides then compare
+the security check (see below) and click **Codes match**.
 
 ## The security check
 

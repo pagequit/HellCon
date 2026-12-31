@@ -201,6 +201,7 @@ async function onCopy(text: string, id: string) {
 }
 
 let acceptAnswer: ((answer: string) => Promise<void>) | undefined;
+const connectAnswer = shallowRef<() => Promise<void>>();
 
 // One session at a time, started by Share, Create offer, Receive or Create answer. Starting one ends
 // the one before: its connections close and what it showed goes, so nothing else can write here.
@@ -211,7 +212,7 @@ const viaTracker = ref(false);
 
 // what goes into the log, so the sessions in it can be told apart.
 function begin(on: 'send' | 'receive', what: string, tracker = false) {
-  session?.abort();
+  session?.abort('started a new session');
   session = new AbortController();
   side.value = on;
   viaTracker.value = tracker;
@@ -227,7 +228,9 @@ function begin(on: 'send' | 'receive', what: string, tracker = false) {
   sendExpired.value = false;
   offer.value = '';
   answer.value = '';
+  answerInput.value = '';
   acceptAnswer = undefined;
+  connectAnswer.value = undefined;
   return session.signal;
 }
 
@@ -292,7 +295,7 @@ async function onCreateOffer() {
   acceptAnswer = result.accept;
 }
 
-// Part of the current session, a wrong answer can be corrected.
+// Part of the current session. A malformed answer can be corrected; an accepted one needs a new offer.
 function onAcceptAnswer() {
   error.value = '';
   if (acceptAnswer) attempt(session!.signal, acceptAnswer(answerInput.value));
@@ -301,7 +304,16 @@ function onAcceptAnswer() {
 async function onCreateAnswer() {
   const signal = begin('receive', 'manual answer');
   const result = await attempt(signal, answerOffer(offerInput.value, receiveEvents, signal));
-  if (result) answer.value = result;
+  if (result) {
+    answer.value = result.answer;
+    connectAnswer.value = result.connect;
+  }
+}
+
+function onConnectAnswer() {
+  const connect = connectAnswer.value;
+  connectAnswer.value = undefined;
+  if (connect) attempt(session!.signal, connect());
 }
 
 async function onShare() {
@@ -516,6 +528,7 @@ document.addEventListener('visibilitychange', holdWakeLock);
             </p>
             <label for="answer-input">Answer from the receiver:</label>
             <textarea id="answer-input" v-model="answerInput"></textarea>
+            <p>Once the receiver is ready, click Connect on both pages together.</p>
             <button id="accept-answer" type="button" :disabled="!answerInput.trim()" @click="onAcceptAnswer">
               Connect
             </button>
@@ -585,6 +598,10 @@ document.addEventListener('visibilitychange', holdWakeLock);
             <p v-if="copyFailed(answer)" role="alert">
               The browser blocked copying. The answer is selected, copy it yourself.
             </p>
+            <p>Once the sender has pasted your answer, click Connect on both pages together.</p>
+            <button id="connect-answer" type="button" :disabled="!connectAnswer" @click="onConnectAnswer">
+              Connect
+            </button>
           </template>
         </section>
       </details>

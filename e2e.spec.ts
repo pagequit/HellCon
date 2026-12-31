@@ -53,8 +53,8 @@ const LOCAL_ADDRESS =
     .find((address) => address?.family === 'IPv4' && !address.internal)?.address ?? '127.0.0.1';
 
 // Each mode connects a sender page that already picked a file to a receiver page.
-const MODES: Record<string, (sender: Page, receiver: Page) => Promise<void>> = {
-  async manual(sender, receiver) {
+const MODES: Record<string, (sender: Page, receiver: Page, delay?: number) => Promise<void>> = {
+  async manual(sender, receiver, delay = 0) {
     await sender.click('#send-manual summary');
     await sender.click('#create-offer');
     await expect(sender.locator('#offer')).toHaveValue(/.+/, { timeout: 15_000 });
@@ -64,8 +64,12 @@ const MODES: Record<string, (sender: Page, receiver: Page) => Promise<void>> = {
     await receiver.fill('#offer-input', await sender.inputValue('#offer'));
     await receiver.click('#create-answer');
     await expect(receiver.locator('#answer')).toHaveValue(/.+/, { timeout: 15_000 });
+    // Real time: the browser's ICE timers are independent of Playwright's page clock.
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    await expect(receiver.locator('#receive-error')).toHaveCount(0);
     await sender.fill('#answer-input', await receiver.inputValue('#answer'));
     await sender.click('#accept-answer');
+    await receiver.click('#connect-answer');
   },
   async offline(sender, receiver) {
     await sender.uncheck('#stun');
@@ -75,12 +79,18 @@ const MODES: Record<string, (sender: Page, receiver: Page) => Promise<void>> = {
       expect(Buffer.from(code, 'base64').toString()).not.toContain('typ srflx');
     }
   },
+  async delayed(sender, receiver) {
+    await sender.uncheck('#stun');
+    await receiver.uncheck('#stun');
+    await MODES.manual!(sender, receiver, 20_000);
+  },
   async tracker(sender, receiver) {
     await sender.click('#share');
     await expect(sender.locator('#send-code')).toHaveText(/^[0-9a-zA-Z]{11}$/);
     await sender.click('#copy-send-code');
     await expect(sender.locator('#copy-send-code')).toHaveText('Copied');
-    await expect(sender.locator('#log')).toContainText('waiting on');
+    // Each unreachable tracker gets ten seconds before fallback; public services can be slow.
+    await expect(sender.locator('#log')).toContainText('waiting on', { timeout: 35_000 });
     await receiver.fill('#receive-code', (await sender.locator('#send-code').textContent())!);
     await receiver.click('#receive');
   },
@@ -527,6 +537,18 @@ for (const from of Object.keys(BROWSERS)) {
   }
 }
 
+// Delayed copying also works between different browsers.
+for (const [from, to] of [
+  ['chromium', 'firefox'],
+  ['firefox', 'chromium'],
+] as const) {
+  test(`manual delay: ${from} sends to ${to} after twenty seconds`, async () => {
+    test.setTimeout(90_000);
+    const [sender, receiver] = await Promise.all([open(from), open(to)]);
+    await transfer('delayed', sender, receiver, await payload(randomBytes(SIZE)), SIZE);
+  });
+}
+
 // Through the default STUN servers and trackers in src/core.ts. The first tracker, HellCon's own,
 // refuses the dev server's origin, so both sides go on to the next one. The signaling doesn't depend
 // on the browser pair, one pairing each way is enough.
@@ -679,6 +701,136 @@ test('pick: chromium refuses a dropped folder and keeps the file it had', async 
 });
 
 for (const name of Object.keys(BROWSERS)) {
+  test(`manual delay: ${name} transfers after twenty seconds spent copying the answer`, async () => {
+    test.setTimeout(90_000);
+    const [sender, receiver] = await Promise.all([open(name), open(name)]);
+    await transfer('delayed', sender, receiver, await payload(randomBytes(SIZE)), SIZE);
+  });
+
+  test(`manual answers: ${name} clears an old answer and explains when an offer is used up`, async () => {
+    const [sender, receiver] = await Promise.all([open(name), open(name)]);
+    for (const page of [sender, receiver]) await page.uncheck('#stun');
+    await sender.setInputFiles('input[type=file]', await payload(randomBytes(10)));
+    await sender.click('#send-manual summary');
+    await receiver.click('#receive-manual summary');
+    await sender.click('#create-offer');
+    await expect(sender.locator('#offer')).toHaveValue(/.+/);
+    await receiver.fill('#offer-input', await sender.inputValue('#offer'));
+    await receiver.click('#create-answer');
+    await expect(receiver.locator('#answer')).toHaveValue(/.+/);
+    const old = await receiver.inputValue('#answer');
+    await sender.fill('#answer-input', old);
+    const first = await sender.inputValue('#offer');
+    await sender.click('#create-offer');
+    await expect(sender.locator('#offer')).not.toHaveValue(first);
+    await expect(sender.locator('#offer')).toHaveValue(/.+/);
+    await expect(sender.locator('#answer-input')).toHaveValue('');
+    await expect(sender.locator('#accept-answer')).toBeDisabled();
+    await receiver.fill('#offer-input', await sender.inputValue('#offer'));
+    await receiver.click('#create-answer');
+    await expect(receiver.locator('#answer')).toHaveValue(/.+/);
+    await expect(receiver.locator('#answer')).not.toHaveValue(old);
+    await sender.fill('#answer-input', old);
+    await sender.click('#accept-answer');
+    await expect(sender.locator('#send-status')).toHaveText(
+      'Connecting to the receiver; ask them to click Connect now',
+    );
+    await sender.click('#accept-answer');
+    await expect(sender.locator('#send-error')).toHaveCount(0);
+    await sender.fill('#answer-input', await receiver.inputValue('#answer'));
+    await sender.click('#accept-answer');
+    await expect(sender.locator('#send-error')).toHaveText('an answer is already in use, create a new offer');
+  });
+
+  test(`downloads retry: ${name} receives after the first service worker registration fails`, async () => {
+    const sender = await open(name);
+    const receiver = await open(name, {
+      init: () => {
+        if (window !== window.top) return;
+        const register = navigator.serviceWorker.register.bind(navigator.serviceWorker);
+        let first = true;
+        navigator.serviceWorker.register = (...args) => {
+          if (!first) return register(...args);
+          first = false;
+          return Promise.reject(new Error('temporary registration failure'));
+        };
+      },
+    });
+    await transfer('offline', sender, receiver, await payload(randomBytes(SIZE)), SIZE);
+  });
+
+  test(`file read: ${name} tells the receiver why the sender cannot read the file`, async () => {
+    const sender = await open(name, {
+      init: () => {
+        File.prototype.slice = () => {
+          const chunk = new Blob();
+          chunk.arrayBuffer = () => Promise.reject(new Error('file removed'));
+          return chunk;
+        };
+      },
+    });
+    const receiver = await open(name);
+    await withLogs(sender, receiver, async () => {
+      await connect('offline', sender, receiver, await payload(randomBytes(10)));
+      await sender.click('#confirm');
+      await receiver.click('#confirm');
+      await receiver.click('#download');
+      await expect(sender.locator('#send-error')).toHaveText('could not read payload.bin anymore');
+      await expect(receiver.locator('#receive-error')).toHaveText(
+        'download failed: sender stopped: could not read payload.bin anymore',
+      );
+      await expectClosed(sender);
+      await expectClosed(receiver);
+    });
+  });
+
+  for (const side of ['sender', 'receiver']) {
+    test(`session stop: ${name} reports why the ${side} ended the download`, async () => {
+      const sender = await open(name);
+      const receiver = await open(name, { init: holdReads });
+      await withLogs(sender, receiver, async () => {
+        await start('offline', sender, receiver, await payload(Buffer.alloc(HELD_SIZE)));
+        await expect.poll(() => received(receiver)).toBeGreaterThanOrEqual(WINDOW);
+        if (side === 'sender') await sender.click('#create-offer');
+        else await receiver.click('#create-answer');
+        const peer = side === 'sender' ? receiver : sender;
+        await expect(peer.locator(side === 'sender' ? '#receive-error' : '#send-error')).toHaveText(
+          side === 'sender'
+            ? 'download failed: sender stopped: started a new session'
+            : 'receiver stopped: started a new session',
+        );
+        await expectClosed(peer);
+      });
+    });
+  }
+
+  test(`session stop: ${name} finishes saving received bytes after the sender starts again`, async () => {
+    const sender = await open(name);
+    const receiver = await open(name, {
+      init: () => {
+        // Keep the worker's response open after all bytes arrived, until the sender has left.
+        const post = ServiceWorker.prototype.postMessage as (this: ServiceWorker, ...args: unknown[]) => void;
+        ServiceWorker.prototype.postMessage = function (this: ServiceWorker, message: { done?: boolean }, ...rest) {
+          if (message.done) {
+            (window.top as unknown as { release: () => void }).release = () => post.call(this, message, ...rest);
+          } else post.call(this, message, ...rest);
+        };
+      },
+    });
+    await withLogs(sender, receiver, async () => {
+      const source = await payload(randomBytes(SIZE));
+      const { download } = await start('offline', sender, receiver, source);
+      await expect(receiver.locator('#log')).toContainText('received');
+      await expect(sender.locator('#send-status')).toHaveText('Sent, waiting for the receiver to save the rest');
+      await sender.click('#create-offer');
+      await expectClosed(receiver);
+      await expect(receiver.locator('#receive-error')).toHaveCount(0);
+      await release(receiver);
+      expect(await hash(await download.path())).toBe(await hash(source));
+      await expect(receiver.locator('#receive-status')).toHaveText('Download complete');
+    });
+  });
+
   test(`servers: ${name} skips invalid lines, a reload brings back the defaults`, async () => {
     const page = await open(name);
     const core = () =>
@@ -1066,11 +1218,16 @@ for (const name of Object.keys(BROWSERS)) {
 
   // Share, Receive and the manual exchange each start a session, a new one ends the one before.
   test(`session: ${name} a new operation ends the previous one`, async () => {
+    const tracker = await ownTracker();
     const [sender, receiver] = await Promise.all([open(name), open(name)]);
     const source = await payload(randomBytes(100_000));
 
     await withLogs(sender, receiver, async () => {
-      for (const page of [sender, receiver]) await page.uncheck('#stun');
+      for (const page of [sender, receiver]) {
+        await page.uncheck('#stun');
+        await page.click('#servers summary');
+        await page.fill('#trackers', tracker);
+      }
       await sender.setInputFiles('input[type=file]', source);
       await sender.click('#share');
       await expect(sender.locator('#send-code')).toHaveText(/.+/);
@@ -1183,6 +1340,7 @@ for (const name of Object.keys(BROWSERS)) {
         if (!(await failed(receiver).count())) {
           await middle.fill('#answer-input', await receiver.inputValue('#answer'));
           await middle.click('#accept-answer');
+          await receiver.click('#connect-answer');
           // The middle may take the answer or not, the receiver connects or not.
           const settled = async () =>
             (await remote.count()) + (await failed(receiver).count()) + (await failed(middle).count());
@@ -1363,6 +1521,9 @@ for (const name of Object.keys(BROWSERS)) {
     await withLogs(sender, receiver, async () => {
       await sender.setInputFiles('input[type=file]', await payload(randomBytes(1000)));
       await MODES.manual!(sender, receiver);
+      await expect(receiver.locator('#receive-status')).toHaveText(
+        'Connecting to the sender; ask them to click Connect now',
+      );
       // The timeout starts once the answer is set.
       await expect
         .poll(() =>
@@ -1372,9 +1533,11 @@ for (const name of Object.keys(BROWSERS)) {
         )
         .toBe(true);
       await sender.clock.fastForward(CONNECT_TIMEOUT);
-      await expect(sender.locator('#send-error')).toHaveText(`could not connect: the receiver ${NO_PUBLIC}`);
+      await expect(sender.locator('#send-error')).toContainText(`the receiver ${NO_PUBLIC}`);
+      await expect(sender.locator('#send-error')).toContainText('create new codes and click Connect together');
       await receiver.clock.fastForward('06:00');
-      await expect(receiver.locator('#receive-error')).toHaveText(`could not connect: this side ${NO_PUBLIC}`);
+      await expect(receiver.locator('#receive-error')).toContainText(`this side ${NO_PUBLIC}`);
+      await expect(receiver.locator('#receive-error')).toContainText('create new codes and click Connect together');
       await expectClosed(sender);
       await expectClosed(receiver);
     });
